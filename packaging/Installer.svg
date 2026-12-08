@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1040" height="520" viewBox="0 0 520 260">
   <rect width="520" height="260" fill="#F6F6F8"/>
-  <path d="M237 114h45m-9-9 9 9-9 9" fill="none" stroke="#4853D4" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
-  <text x="260" y="224" text-anchor="middle" font-family="Helvetica Neue, Helvetica, sans-serif" font-size="14" fill="#414149">Drag SignTools Builder to Applications.</text>
+  <path d="M237 86h45m-9-9 9 9-9 9" fill="none" stroke="#4853D4" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="260" y="182" text-anchor="middle" font-family="Helvetica Neue, Helvetica, sans-serif" font-size="14" fill="#414149">Drag SignTools Builder to Applications.</text>
 </svg>

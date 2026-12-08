@@ -11,7 +11,7 @@ filesystem = "HFS+"
 window_rect = ((180, 180), (520, 260))
 icon_size = 88
 text_size = 13
-icon_locations = {"SignTools Builder.app": (136, 115), "Applications": (384, 115)}
+icon_locations = {"SignTools Builder.app": (136, 86), "Applications": (384, 86)}
 
 
 def create_hook(mount_point, options):

@@ -5,12 +5,7 @@ import (
 	"crypto/subtle"
 	"flag"
 	"fmt"
-	"github.com/google/uuid"
-	"github.com/labstack/echo/v4"
-	"github.com/labstack/echo/v4/middleware"
-	dirCopy "github.com/otiai10/copy"
-	"github.com/pkg/errors"
-	"io/ioutil"
+	"io"
 	"log"
 	"net/url"
 	"os"
@@ -19,6 +14,12 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+
+	"github.com/google/uuid"
+	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v4/middleware"
+	dirCopy "github.com/otiai10/copy"
+	"github.com/pkg/errors"
 )
 
 var secrets atomic.Value
@@ -28,7 +29,12 @@ var lastRun atomic.Pointer[runLog]
 
 func main() {
 	if err := mainE(); err != nil {
-		log.Fatalln(err)
+		if *appSession {
+			sendEvent("error", err.Error())
+		} else {
+			log.Println(err)
+		}
+		os.Exit(1)
 	}
 }
 
@@ -36,11 +42,22 @@ func mainE() error {
 	host := flag.String("host", "", "Listen host, empty for all")
 	port := flag.Uint64("port", 8090, "Listen port")
 	signFilesDir := flag.String("files", "", "Path to directory whose files "+
-		"will be included in each sign job. Should at least contain a signer script 'sign.sh'")
+		"will be included in each sign job. Should at least contain a signer script 'sign.py'")
 	authKey := flag.String("key", "", "Auth key the web service must use to talk to this server")
 	jobTimeout := flag.Uint64("timeout", 15, "Job timeout in minutes")
 	entrypoint := flag.String("entrypoint", "sign.py", "Entrypoint script to run when signing")
 	flag.Parse()
+
+	session, cancelSession := context.WithCancel(context.Background())
+	defer cancelSession()
+	if *appSession {
+		prepareAppSession()
+		key, err := readSessionKey(os.Stdin, cancelSession)
+		if err != nil {
+			return err
+		}
+		*authKey = key
+	}
 
 	if *signFilesDir == "" || *authKey == "" {
 		flag.Usage()
@@ -56,65 +73,35 @@ func mainE() error {
 		return errors.New("auth key must be at least 8 characters long")
 	}
 
-	jobChan := make(chan bool, 1000)
-	workerChan := make(chan bool, 1)
+	jobChan := make(chan struct{}, 1000)
+	var activeJobs atomic.Int32
+	workerDone := make(chan struct{})
 	go func() {
+		defer close(workerDone)
 		for {
-			<-jobChan
-			workerChan <- true
-			id := uuid.NewString()
-			ctx, cancel := context.WithTimeout(context.Background(), time.Duration(*jobTimeout)*time.Minute)
-			log.Println(id, "Running sign job")
-			run := newRunLog()
-			lastRun.Store(run)
-			err := func() error {
-				tempDir, err := os.MkdirTemp(".", "ios-signer")
-				if err != nil {
-					return errors.WithMessage(err, "make temp dir")
-				}
-				defer os.RemoveAll(tempDir)
-				workDir, err := filepath.Abs(tempDir)
-				if err != nil {
-					return errors.WithMessage(err, "get sign job dir absolute path")
-				}
-				if err := dirCopy.Copy(*signFilesDir, workDir); err != nil {
-					return errors.WithMessage(err, "copy sign files")
-				}
-				signEnv := os.Environ()
-				// none if the web service hasn't sent them yet, so the script fails cleanly instead
-				currentSecrets, _ := secrets.Load().(map[string]string)
-				for key, val := range currentSecrets {
-					signEnv = append(signEnv, key+"="+val)
-				}
-				// Ensure Python prints are immediately flushed
-				signEnv = append(signEnv, "PYTHONUNBUFFERED=1")
-				cmd := exec.CommandContext(ctx, filepath.Join(workDir, *entrypoint))
-				cmd.Dir = workDir
-				cmd.Env = signEnv
-				cmd.Stdout = run
-				cmd.Stderr = run
-				if err := cmd.Run(); err != nil {
-					if ctx.Err() != nil {
-						err = errors.WithMessage(err, "timed out")
-					}
-					return errors.WithMessage(err, "sign script")
-				}
-				return nil
-			}()
-			run.finish(err)
-			if err != nil {
-				log.Println(id, err)
-				log.Println(id, "Sign job output:\n"+run.String())
+			select {
+			case <-session.Done():
+				return
+			case <-jobChan:
 			}
-			log.Println(id, "Finished sign job")
-			cancel()
-			<-workerChan
+			if session.Err() != nil {
+				return
+			}
+			activeJobs.Store(1)
+			runJob(session, time.Duration(*jobTimeout)*time.Minute, *signFilesDir, *entrypoint)
+			activeJobs.Store(0)
 		}
+	}()
+	defer func() {
+		cancelSession()
+		<-workerDone
 	}()
 
 	e := echo.New()
 	e.HideBanner = true
-	e.Use(middleware.Logger())
+	if !*appSession {
+		e.Use(middleware.Logger())
+	}
 
 	// every route needs the key, which only the web service has, to keep the attack surface minimal
 	e.Use(middleware.KeyAuth(func(s string, c echo.Context) (bool, error) {
@@ -126,7 +113,7 @@ func mainE() error {
 		res.Header().Set(echo.HeaderContentType, echo.MIMETextPlainCharsetUTF8)
 		res.Header().Set("Cache-Control", "no-store")
 		res.WriteHeader(200)
-		fmt.Fprintf(res, "Pending jobs: %d\nActive jobs: %d\n\n", len(jobChan), len(workerChan))
+		fmt.Fprintf(res, "Pending jobs: %d\nActive jobs: %d\n\n", len(jobChan), activeJobs.Load())
 		run := lastRun.Load()
 		if run == nil {
 			fmt.Fprintln(res, "No jobs have run yet.")
@@ -136,14 +123,14 @@ func mainE() error {
 	})
 	e.POST("/trigger", func(c echo.Context) error {
 		select {
-		case jobChan <- true:
+		case jobChan <- struct{}{}:
 			return c.NoContent(200)
 		default:
 			return errors.New("job queue full")
 		}
 	})
 	e.POST("/secrets", func(c echo.Context) error {
-		bodyBytes, err := ioutil.ReadAll(c.Request().Body)
+		bodyBytes, err := io.ReadAll(c.Request().Body)
 		if err != nil {
 			c.Response().WriteHeader(400)
 			return err
@@ -153,7 +140,7 @@ func mainE() error {
 			c.Response().WriteHeader(400)
 			return err
 		}
-		var newSecrets = map[string]string{}
+		newSecrets := make(map[string]string, len(params))
 		for key, val := range params {
 			newSecrets[key] = val[0]
 		}
@@ -161,5 +148,74 @@ func mainE() error {
 		return c.NoContent(200)
 	})
 
-	return e.Start(fmt.Sprintf("%s:%d", *host, *port))
+	address := fmt.Sprintf("%s:%d", *host, *port)
+	if *appSession {
+		return serveAppSession(session, address, e)
+	}
+	return e.Start(address)
+}
+
+func runJob(session context.Context, timeout time.Duration, files, entrypoint string) {
+	ctx, cancel := context.WithTimeout(session, timeout)
+	defer cancel()
+	run := newRunLog()
+	lastRun.Store(run)
+	id := uuid.NewString()
+	if *appSession {
+		sendEvent("jobStarted", "")
+	} else {
+		log.Println(id, "Running sign job")
+	}
+	err := runSigner(ctx, files, entrypoint, run)
+	run.finish(err)
+	if *appSession {
+		switch {
+		case session.Err() != nil:
+			// The owner is shutting down.
+		case err != nil:
+			sendEvent("jobFailed", err.Error())
+		default:
+			sendEvent("jobSucceeded", "")
+		}
+		return
+	}
+	if err != nil {
+		log.Println(id, err)
+		log.Println(id, "Sign job output:\n"+run.String())
+	}
+	log.Println(id, "Finished sign job")
+}
+
+func runSigner(ctx context.Context, files, entrypoint string, run *runLog) error {
+	tempDir, err := os.MkdirTemp(".", "ios-signer")
+	if err != nil {
+		return errors.WithMessage(err, "make temp dir")
+	}
+	defer os.RemoveAll(tempDir)
+	workDir, err := filepath.Abs(tempDir)
+	if err != nil {
+		return errors.WithMessage(err, "get sign job dir absolute path")
+	}
+	if err := dirCopy.Copy(files, workDir); err != nil {
+		return errors.WithMessage(err, "copy sign files")
+	}
+	cmd := exec.CommandContext(ctx, filepath.Join(workDir, entrypoint))
+	cmd.Dir = workDir
+	cmd.Env = os.Environ()
+	currentSecrets, _ := secrets.Load().(map[string]string)
+	for key, val := range currentSecrets {
+		cmd.Env = append(cmd.Env, key+"="+val)
+	}
+	cmd.Env = append(cmd.Env, "PYTHONUNBUFFERED=1")
+	cmd.Stdout = run
+	cmd.Stderr = run
+	if *appSession {
+		err = runAppJob(ctx, cmd)
+	} else {
+		err = cmd.Run()
+	}
+	if err != nil && ctx.Err() == context.DeadlineExceeded {
+		err = errors.WithMessage(err, "timed out")
+	}
+	return errors.WithMessage(err, "sign script")
 }

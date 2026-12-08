@@ -6,25 +6,24 @@ on:
   pull_request:
     branches: [master, develop]
 
+permissions:
+  contents: read
+
 jobs:
-  build:
-    runs-on: ubuntu-24.04
-
+  test:
+    strategy:
+      matrix:
+        os: [ubuntu-24.04, macos-latest]
+    runs-on: ${{ matrix.os }}
     steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Fetch Go version
-        run: |
-          GO_VERSION=$(perl -ne 'print "$1\n" if /FROM golang:([0-9.]+)/' Dockerfile | head -n1)
-          [ -n "$GO_VERSION" ] || exit 1
-          echo "go_version=$GO_VERSION" >> $GITHUB_ENV
-
-      - name: Setup Go environment
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
-          go-version: "${{ env.go_version }}"
-
-      - name: Program Test
-        run: go test ./...
-
+          go-version-file: go.mod
+      - run: go vet ./... && go test -race ./...
+      - if: runner.os == 'macOS'
+        name: Build and exercise the universal app
+        run: |
+          ./scripts/build-app.sh
+          python3 scripts/test-bundle.py
+          ./scripts/package-dmg.sh

@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.3.0](https://github.com/Mxlted/SignTools-Builder/releases/tag/v1.3.0) (2026-12-08)
+
+- Run the self-hosted signing worker from a native macOS window with Start, Stop, and live job activity.
+- Discover the builder on the LAN with Bonjour and copy its authenticated connection settings into SignTools.
+- Install on Apple silicon or Intel from a universal disk image, with a two-color icon and light and dark appearances.
+
 ## [1.2.0](https://github.com/SignTools/SignTools-Builder/compare/v1.1.21...v1.2.0) (2026-11-11)
 
 

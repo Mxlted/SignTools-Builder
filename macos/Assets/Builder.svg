@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 128 128">
+  <title>SignTools Builder</title>
+  <rect x="12.5" y="12.5" width="103" height="103" rx="23" fill="#4853D4"/>
+  <path fill="#FFFFFF" d="M94 36H59c-12 0-21 7-21 18 0 9 6 14 16 17l13 4c5 1.5 7 3.5 7 6.5 0 4-3.5 6.5-9 6.5H47L33 100h32c13 0 23-7 23-19 0-8.5-5.5-14-16-17.5l-14-4.2c-4.8-1.5-7-3.2-7-6.3 0-3.7 3.2-6 8.5-6H81z" transform="translate(0 -4)"/>
+</svg>

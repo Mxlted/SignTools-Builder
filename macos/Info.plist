@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDevelopmentRegion</key><string>en</string>
+    <key>CFBundleIdentifier</key><string>com.mxlted.SignToolsBuilder</string>
+    <key>CFBundleName</key><string>SignTools Builder</string>
+    <key>CFBundleExecutable</key><string>SignTools Builder</string>
+    <key>CFBundleIconFile</key><string>Builder.icns</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleShortVersionString</key><string>1.3.0</string>
+    <key>CFBundleVersion</key><string>4</string>
+    <key>LSMinimumSystemVersion</key><string>13.0</string>
+    <key>LSMultipleInstancesProhibited</key><true/>
+    <key>NSHighResolutionCapable</key><true/>
+    <key>NSLocalNetworkUsageDescription</key><string>Let devices on your local network discover this builder and send it authenticated signing jobs.</string>
+    <key>NSBonjourServices</key><array><string>_signtools._tcp</string></array>
+</dict>
+</plist>

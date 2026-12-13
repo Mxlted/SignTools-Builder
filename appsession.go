@@ -11,7 +11,9 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
+	"sync"
 )
 
 var appSession = flag.Bool("app-session", false, "Read the key from stdin and stop when the owning app closes stdin")
@@ -36,6 +38,24 @@ func sendEvent(event, detail string) {
 		Event  string `json:"event"`
 		Detail string `json:"detail,omitempty"`
 	}{event, detail})
+}
+
+// Sample and publish under the same lock so concurrent triggers cannot send
+// an older queue depth after the worker has already drained the queue.
+func queueReporter(jobs <-chan struct{}) func() {
+	if !*appSession {
+		return func() {}
+	}
+	var mu sync.Mutex
+	previous := 0
+	return func() {
+		mu.Lock()
+		defer mu.Unlock()
+		if depth := len(jobs); depth != previous {
+			previous = depth
+			sendEvent("queue", strconv.Itoa(depth))
+		}
+	}
 }
 
 func serveAppSession(ctx context.Context, address string, handler http.Handler) error {

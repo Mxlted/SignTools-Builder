@@ -18,7 +18,13 @@ def check_worker(directory):
     signer = directory / "signer"
     signer.mkdir()
     script = signer / "sign.py"
-    script.write_text('#!/bin/sh\ntest "$FIXTURE_VALUE" = received && echo bundle-smoke-passed\n')
+    script.write_text("""#!/bin/sh
+set -eu
+test "$FIXTURE_VALUE" = received
+touch ../started
+while [ ! -f ../release ]; do sleep 0.05; done
+echo bundle-smoke-passed
+""")
     script.chmod(0o755)
     key = secrets.token_hex(32)
 
@@ -50,10 +56,20 @@ def check_worker(directory):
             assert "No jobs have run yet." in request("/status")
             request("/secrets", b"FIXTURE_VALUE=received")
             request("/trigger", b"")
+            # Hold the first job while two more enter the queue. The app should
+            # see both changes and a final zero when the last job starts.
+            deadline = time.monotonic() + 10
+            while not (directory / "started").exists():
+                assert time.monotonic() < deadline, "Fixture job did not start"
+                time.sleep(0.05)
+            request("/trigger", b"")
+            request("/trigger", b"")
+            (directory / "release").touch()
             deadline = time.monotonic() + 10
             while time.monotonic() < deadline:
                 status = request("/status")
-                if "Succeeded after" in status and "bundle-smoke-passed" in status:
+                if ("Pending jobs: 0\nActive jobs: 0" in status
+                        and "Succeeded after" in status and "bundle-smoke-passed" in status):
                     break
                 time.sleep(0.05)
             else:
@@ -61,16 +77,26 @@ def check_worker(directory):
 
             worker.stdin.close()
             assert worker.wait(timeout=10) == 0
+            events = [json.loads(line) for line in worker.stdout]
+            kinds = [event["event"] for event in events]
+            assert [kind for kind in kinds if kind != "queue"] == ["jobStarted", "jobSucceeded"] * 3, events
+            jobs = events[kinds.index("jobStarted"):]
+            assert [e["detail"] for e in jobs if e["event"] == "queue"] == ["1", "2", "1", "0"], events
             assert not list(directory.glob("ios-signer*")), "Job directory survived shutdown"
             host, port = address.rsplit(":", 1)
             with socket.socket() as probe:
                 assert probe.connect_ex((host, int(port))) != 0, "Worker port survived shutdown"
         finally:
+            (directory / "release").touch()
             if worker.poll() is None:
-                worker.kill()
+                worker.stdin.close()
+                try:
+                    worker.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    worker.kill()
 
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as temp:
         check_worker(Path(temp))
-    print("Bundled worker passed authentication, job, and shutdown checks.")
+    print("Bundled worker passed authentication, queue, job, and shutdown checks.")

@@ -1,12 +1,12 @@
 # SignTools Builder
 
-Run a SignTools signing worker on your Mac when you need it. Open the app to accept jobs from your SignTools web service, see their progress, and stop the worker when you’re done.
+Run a SignTools signing worker on your Mac. Accept jobs from your SignTools web service, watch the queue, and keep signing from the menu bar.
 
 **[Download for macOS](https://github.com/Mxlted/SignTools-Builder/releases/latest)** · macOS 13 or later · Apple silicon and Intel
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/builder-dark.png">
-  <img src="docs/builder-light.png" width="654" alt="SignTools Builder showing the builder URL, connection controls, and recent activity">
+  <img src="docs/builder-light.png" width="660" alt="SignTools Builder showing signing status, connection controls, and recent job activity">
 </picture>
 
 ## Install on the builder Mac
@@ -19,9 +19,20 @@ Run a SignTools signing worker on your Mac when you need it. Open the app to acc
 
 1. On the builder Mac, check the **Builder URL**. The app initially selects a private IPv4 address on the primary network and port `8090`. If it shows `127.0.0.1`, use **Edit** to select a LAN address reachable from the machine hosting SignTools.
 2. Click **Copy Service Config**. On the SignTools host, merge the copied `builder.selfhosted` block into `signer-cfg.yml`. Its `server_url` must also be reachable from the builder Mac so the worker can download and return jobs. Restart the SignTools service after saving. [SignTools service configuration](https://github.com/SignTools/SignTools/blob/master/INSTALL.md#21-configuration-file)
-3. Submit a signing job through the SignTools web interface. **Activity** shows when the job starts and finishes. **Stop Builder** cancels the active job and clears the queue. **Start Builder** resumes listening. Quit with **⌘Q** when you’re finished.
+3. Submit a signing job through the SignTools web interface. The window shows elapsed time and waiting jobs. Choose **Jobs** in Activity to see results and durations. The **…** menu copies the visible history or clears completed entries.
 
 While listening on the LAN, the app advertises `_signtools._tcp.local.` through Bonjour. Devices on the same network can browse for it with `dns-sd -B _signtools._tcp local.`. The web service uses the URL and key you configured.
+
+## Run in the background
+
+Close or minimize the window to hide the Dock icon and keep signing. Click the stamp in the menu bar to check status, reopen the window, start or stop the builder, copy the service configuration, or quit.
+
+Open **Settings** with the gear or **⌘,**. Both options are on by default.
+
+- Turn off **Minimize and close to menu bar** to keep the app in the Dock instead. Closing the window still leaves the worker running.
+- Turn off **Start builder on launch** to open the app without accepting jobs until you click **Start Builder**.
+
+Use **Stop Builder** to stop listening or **⌘Q** to quit the app. Stopping, quitting, or restarting after a connection change asks for confirmation if there are active or queued jobs. Continuing cancels those jobs.
 
 ## Network and signing credentials
 

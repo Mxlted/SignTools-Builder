@@ -40,7 +40,9 @@ xcrun lipo -create "$stage/builder-arm64" "$stage/builder-x86_64" -output "$cont
 xcrun lipo -create "$stage/gui-arm64" "$stage/gui-x86_64" -output "$contents/MacOS/SignTools Builder"
 
 sips -s format png macos/Assets/Builder.svg --out "$stage/master.png" >/dev/null
-sips -z 160 160 "$stage/master.png" --out "$contents/Resources/Mark.png" >/dev/null
+for layer in Paper Stamp; do
+    sips -s format png "macos/Assets/$layer.svg" --out "$contents/Resources/$layer.png" >/dev/null
+done
 for size in 16 32 128 256 512; do
     sips -z "$size" "$size" "$stage/master.png" --out "$stage/Builder.iconset/icon_${size}x${size}.png" >/dev/null
     double=$((size * 2))

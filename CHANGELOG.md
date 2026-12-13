@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.4.0](https://github.com/Mxlted/SignTools-Builder/releases/tag/v1.4.0) (2026-12-13)
+
+- Redesigned the Mac window and app icon around a signing stamp, with light and dark appearances.
+- Minimize or close to the menu bar and control the worker from the stamp. Turn off automatic startup in Settings to start the builder manually.
+- See queued jobs, elapsed time, and job results. Filter or copy activity and confirm before interrupting signing.
+- Get help connecting SignTools, identify unavailable addresses, and generate a replacement key before saving.
+
 ## [1.3.0](https://github.com/Mxlted/SignTools-Builder/releases/tag/v1.3.0) (2026-12-08)
 
 - Run the self-hosted signing worker from a native macOS window with Start, Stop, and live job activity.

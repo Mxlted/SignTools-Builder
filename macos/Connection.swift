@@ -13,6 +13,7 @@ struct Connection: Codable, Equatable {
     var port: Int
     var key: String
 
+    var isLocal: Bool { address.hasPrefix("127.") }
     var url: String { "http://\(address):\(port)" }
 
     var serviceConfiguration: String {
@@ -37,15 +38,18 @@ struct Connection: Codable, Equatable {
             try settings.validate()
             return settings
         } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
-            var bytes = [UInt8](repeating: 0, count: 32)
-            guard SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes) == errSecSuccess else {
-                throw BuilderError("macOS could not generate an authentication key.")
-            }
-            let key = bytes.map { String(format: "%02x", $0) }.joined()
-            let settings = Self(address: firstLaunchAddress, port: 8090, key: key)
+            let settings = Self(address: firstLaunchAddress, port: 8090, key: try generateKey())
             try settings.save()
             return settings
         }
+    }
+
+    static func generateKey() throws -> String {
+        var bytes = [UInt8](repeating: 0, count: 32)
+        guard SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes) == errSecSuccess else {
+            throw BuilderError("macOS could not generate an authentication key.")
+        }
+        return bytes.map { String(format: "%02x", $0) }.joined()
     }
 
     func validate() throws {

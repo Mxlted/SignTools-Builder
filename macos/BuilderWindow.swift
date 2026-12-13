@@ -1,229 +1,180 @@
-import AppKit
 import SwiftUI
 
 struct BuilderWindow: View {
     @ObservedObject var session: BuilderSession
+    @ObservedObject var preferences: BuilderPreferences
     @State private var editing = false
-    private static let mark: NSImage = Bundle.main.url(forResource: "Mark", withExtension: "png")
-        .flatMap(NSImage.init(contentsOf:)) ?? NSApp.applicationIconImage
+    @State private var showingHelp = false
 
     var body: some View {
         VStack(spacing: 0) {
-            header
-            VStack(alignment: .leading, spacing: 22) {
+            status
+            Rule()
+            VStack(spacing: 0) {
                 connectionSection
-                activitySection
+                Rule()
+                ActivityList(session: session)
             }
-            .padding(24)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .padding(.horizontal, 26)
+            .background(Palette.surface)
         }
-        .frame(minWidth: 540, minHeight: 390)
-        .background(Color(nsColor: .windowBackgroundColor))
+        .foregroundStyle(Palette.ink)
+        .background(Palette.paper.ignoresSafeArea())
+        .tint(Palette.accent)
         .sheet(isPresented: $editing) {
-            if let settings = session.connection {
-                ConnectionEditor(initial: settings, running: session.hasProcess, save: session.save)
+            if let connection = session.connection {
+                ConnectionEditor(initial: connection, session: session)
             }
+        }
+        .sheet(isPresented: $preferences.showingSettings) {
+            SettingsView(preferences: preferences)
         }
     }
 
-    private var header: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 13) {
-                Image(nsImage: Self.mark)
-                    .renderingMode(.original).resizable().interpolation(.high)
-                    .frame(width: 72, height: 72)
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("SignTools Builder")
-                        .font(.system(size: 28, weight: .semibold)).tracking(-0.65)
-                        .foregroundStyle(.primary)
-                    HStack(spacing: 9) {
-                        HStack(spacing: 6) {
-                            if session.state == .starting || session.state == .stopping {
-                                ProgressView().controlSize(.mini)
-                            } else {
-                                Circle().fill(session.state.indicator).frame(width: 7, height: 7)
-                            }
-                            Text(session.state.label).fontWeight(.semibold)
-                        }
-                        if let settings = session.connection {
-                            Rectangle().fill(Color.primary.opacity(0.18)).frame(width: 1, height: 12)
-                            Text(settings.address.hasPrefix("127.") ? "This Mac" : "Local network")
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    .font(.system(size: 12)).foregroundStyle(.secondary)
+    private var status: some View {
+        HStack(spacing: 18) {
+            SigningStamp(state: session.state)
+            VStack(alignment: .leading, spacing: 7) {
+                Text(session.state.title)
+                    .font(.system(size: 30, weight: .semibold, design: .serif))
+                    .tracking(-0.7)
+                    .lineLimit(1).minimumScaleFactor(0.8)
+                    .accessibilityAddTraits(.isHeader)
+                HStack(spacing: 8) {
+                    statusDetail
                 }
-                Spacer(minLength: 10)
-                Button {
-                    if session.hasProcess { session.stop() } else { session.start() }
-                } label: {
-                    Label(session.hasProcess ? "Stop Builder" : "Start Builder",
-                          systemImage: session.hasProcess ? "stop.fill" : "play.fill")
+                .foregroundStyle(Palette.muted)
+                .font(.system(size: 13, weight: .medium))
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            Button(action: session.toggle) {
+                HStack(spacing: 8) {
+                    Image(systemName: session.state == .failed ? "arrow.clockwise" : (session.hasProcess ? "stop.fill" : "play.fill"))
+                        .font(.system(size: 11, weight: .bold))
+                    Text(session.actionName).lineLimit(1)
                 }
-                .buttonStyle(ServiceButtonStyle(running: session.hasProcess))
-                .disabled(session.state == .stopping)
             }
-            if session.state == .failed, let problem = session.problem {
-                Text(problem).font(.callout).foregroundStyle(.primary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+            .buttonStyle(ToolButtonStyle(session.hasProcess ? .stop : .start))
+            .fixedSize()
+            .accessibilityLabel(session.actionName)
+            .disabled(!session.canToggle)
         }
-        .padding(.leading, 17).padding(.trailing, 24).padding(.vertical, 14)
-        .overlay(alignment: .bottom) { Divider() }
+        .padding(.leading, 21).padding(.trailing, 26)
+        .padding(.top, 10).padding(.bottom, 21)
     }
 
-    private var connectionSection: some View {
-        VStack(alignment: .leading, spacing: 11) {
-            HStack(spacing: 12) {
-                sectionTitle("Connection")
+    @ViewBuilder private var statusDetail: some View {
+        switch session.state {
+        case .starting, .stopping:
+            ProgressView().controlSize(.small)
+            Text(session.state == .starting ? "Opening connection…" : "Closing connection…")
+        case .listening:
+            Circle().fill(Palette.green).frame(width: 8, height: 8)
+            Text("Online")
+            Text("·").accessibilityHidden(true)
+            Text(session.connection?.isLocal == true ? "This Mac only" : "Local network")
+        case .signing:
+            ProgressView().controlSize(.small)
+            if let start = session.jobStarted {
+                Text(start, style: .timer).monospacedDigit().fixedSize()
+            }
+            if session.queued > 0 {
+                Text("·").accessibilityHidden(true)
+                Text("\(session.queued) queued")
+            }
+        case .stopped:
+            Circle().strokeBorder(Palette.muted, lineWidth: 1.5).frame(width: 8, height: 8)
+            Text("Offline")
+            Text("·").accessibilityHidden(true)
+            Text("Not accepting jobs")
+        case .failed:
+            Text(session.problem ?? "Check Activity for details.")
+                .foregroundStyle(Palette.accent)
+                .font(.callout)
+                .lineLimit(3)
+                .help(session.problem ?? "")
+        }
+    }
+
+    @ViewBuilder private var connectionSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 6) {
+                SectionHeading("Connection")
+                Button { showingHelp = true } label: {
+                    Image(systemName: "info.circle").font(.system(size: 13))
+                }
+                .buttonStyle(ToolButtonStyle(.icon))
+                .accessibilityLabel("How to connect SignTools")
+                .help("How to connect SignTools")
+                .popover(isPresented: $showingHelp, arrowEdge: .bottom) {
+                    ConnectionHelp(local: session.connection?.isLocal == true)
+                }
                 Spacer()
                 if let settings = session.connection {
                     CopyButton(value: settings.serviceConfiguration, label: "Copy Service Config", secret: true)
-                    Button { editing = true } label: { Label("Edit", systemImage: "slider.horizontal.3") }
-                        .accessibilityLabel("Edit Connection")
-                        .disabled(session.state == .stopping)
-                }
-            }
-            .controlSize(.small)
-            HStack(spacing: 18) {
-                connectionField("Builder URL", symbol: "link", value: session.connection?.url,
-                                copyLabel: "Copy URL")
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                Divider().frame(height: 40)
-                connectionField("Authentication key", symbol: "key", value: session.connection?.key,
-                                copyLabel: "Copy Key", secret: true)
-                    .frame(width: 171, alignment: .leading)
-            }
-            .padding(16)
-            .background(ConsolePanel())
-        }
-    }
-
-    private func connectionField(_ label: String, symbol: String, value: String?,
-                                 copyLabel: String, secret: Bool = false) -> some View {
-        VStack(alignment: .leading, spacing: 7) {
-            Label(label, systemImage: symbol)
-                .font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
-            HStack(spacing: 8) {
-                Text(value.map { secret ? "•••• •••• ••••" : $0 } ?? "Unavailable")
-                    .font(.system(size: 13, weight: .medium, design: .monospaced))
-                    .lineLimit(1).truncationMode(.middle).textSelection(.enabled)
-                if let value {
-                    CopyButton(value: value, label: copyLabel, secret: secret, compact: true)
-                }
-            }
-        }
-    }
-
-    private var activitySection: some View {
-        VStack(alignment: .leading, spacing: 11) {
-            sectionTitle("Activity")
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    if session.activity.isEmpty {
-                        Text("No activity yet.").font(.callout).foregroundStyle(.secondary).padding(16)
-                    }
-                    ForEach(session.activity) { item in
-                        HStack(alignment: .center, spacing: 10) {
-                            Image(systemName: item.kind.symbol)
-                                .font(.system(size: 12, weight: .medium))
-                                .foregroundStyle(item.kind.tint)
-                                .frame(width: 26, height: 26)
-                                .accessibilityHidden(true)
-                            Text(item.message).font(.callout).textSelection(.enabled)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                            Text(item.date, format: .dateTime.hour().minute().second())
-                                .font(.system(size: 10, design: .monospaced)).foregroundStyle(.secondary)
+                    Button { editing = true } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "pencil").font(.system(size: 12, weight: .medium))
+                            Text("Edit")
                         }
-                        .padding(.horizontal, 14).padding(.vertical, 9)
-                        if item.id != session.activity.last?.id { Divider().padding(.leading, 50) }
                     }
+                    .buttonStyle(ToolButtonStyle(.small))
+                    .accessibilityLabel("Edit Connection")
+                    .disabled(session.state == .stopping)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(ConsolePanel())
+            if let settings = session.connection {
+                Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 6) {
+                    connectionRow("Builder URL", symbol: "link", value: settings.url, copyLabel: "Copy URL")
+                    connectionRow("Authentication key", symbol: "key", value: settings.key, copyLabel: "Copy Key", secret: true)
+                }
+            } else {
+                Text("Connection unavailable").foregroundStyle(Palette.muted)
+            }
+        }
+        .padding(.top, 20).padding(.bottom, 18)
+    }
+
+    private func connectionRow(_ label: String, symbol: String, value: String, copyLabel: String,
+                               secret: Bool = false) -> some View {
+        GridRow {
+            Image(systemName: symbol).font(.system(size: 13))
+                .frame(width: 18).foregroundStyle(Palette.muted)
+                .accessibilityHidden(true)
+            Text(label).foregroundStyle(Palette.muted)
+                .padding(.trailing, 18)
+                .fixedSize()
+            Group {
+                if secret {
+                    Text("•••• •••• ••••").accessibilityLabel("Hidden")
+                } else {
+                    Text(value).textSelection(.enabled)
+                }
+            }
+            .font(.system(size: 13, weight: .medium, design: .monospaced))
+            .lineLimit(1).minimumScaleFactor(0.9)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            CopyButton(value: value, label: copyLabel, secret: secret, compact: true)
         }
     }
-
-    private func sectionTitle(_ title: String) -> some View {
-        Text(title).font(.system(size: 15, weight: .semibold)).tracking(-0.25)
-            .accessibilityAddTraits(.isHeader)
-    }
 }
 
-private extension Color {
-    static let builderAccent = Color(nsColor: NSColor(name: nil) { appearance in
-        appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-            ? NSColor(srgbRed: 0.62, green: 0.65, blue: 1, alpha: 1)
-            : NSColor(srgbRed: 0.28, green: 0.33, blue: 0.83, alpha: 1)
-    })
-}
+private struct ConnectionHelp: View {
+    let local: Bool
 
-private struct ConsolePanel: View {
     var body: some View {
-        RoundedRectangle(cornerRadius: 12, style: .continuous)
-            .fill(Color(nsColor: .controlBackgroundColor))
-            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.10)))
-    }
-}
-
-private struct ServiceButtonStyle: ButtonStyle {
-    let running: Bool
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(.system(size: 12, weight: .semibold))
-            .foregroundStyle(running ? Color.primary : Color.white)
-            .padding(.horizontal, 13).frame(height: 33)
-            .background(running ? Color.primary.opacity(0.065) : Color(red: 0.28, green: 0.33, blue: 0.83),
-                        in: RoundedRectangle(cornerRadius: 8))
-            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.primary.opacity(0.12)))
-            .opacity(configuration.isPressed ? 0.72 : 1)
-    }
-}
-
-private extension BuilderState {
-    var label: String {
-        switch self {
-        case .starting: return "Starting"
-        case .listening: return "Online"
-        case .signing: return "Signing"
-        case .stopping: return "Stopping"
-        case .stopped: return "Offline"
-        case .failed: return "Unavailable"
+        VStack(alignment: .leading, spacing: 12) {
+            SectionHeading("Connect SignTools")
+            if local {
+                Text("If SignTools runs on another computer, click **Edit** and choose a network address.")
+            }
+            Text("Click **Copy Service Config**. Merge the copied block into **signer-cfg.yml** on your SignTools host, then restart SignTools.")
+            Text("The key travels over HTTP. Use a trusted network.")
+                .foregroundStyle(Palette.muted)
         }
-    }
-
-    var indicator: Color {
-        switch self {
-        case .listening: return .green
-        case .signing: return .builderAccent
-        case .failed: return .orange
-        default: return .gray
-        }
-    }
-}
-
-private extension Activity.Kind {
-    var symbol: String {
-        switch self {
-        case .service: return "power"
-        case .discovery: return "network"
-        case .job: return "signature"
-        case .success: return "checkmark"
-        case .failure: return "exclamationmark.triangle"
-        }
-    }
-
-    var tint: Color {
-        switch self {
-        case .service: return .secondary
-        case .job, .discovery: return .builderAccent
-        case .success: return .green
-        case .failure: return .orange
-        }
+        .fixedSize(horizontal: false, vertical: true)
+        .foregroundStyle(Palette.ink)
+        .padding(20).frame(width: 308)
+        .background(Palette.surface)
     }
 }

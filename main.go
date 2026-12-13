@@ -74,6 +74,7 @@ func mainE() error {
 	}
 
 	jobChan := make(chan struct{}, 1000)
+	reportQueue := queueReporter(jobChan)
 	var activeJobs atomic.Int32
 	workerDone := make(chan struct{})
 	go func() {
@@ -88,6 +89,7 @@ func mainE() error {
 				return
 			}
 			activeJobs.Store(1)
+			reportQueue()
 			runJob(session, time.Duration(*jobTimeout)*time.Minute, *signFilesDir, *entrypoint)
 			activeJobs.Store(0)
 		}
@@ -124,6 +126,7 @@ func mainE() error {
 	e.POST("/trigger", func(c echo.Context) error {
 		select {
 		case jobChan <- struct{}{}:
+			reportQueue()
 			return c.NoContent(200)
 		default:
 			return errors.New("job queue full")

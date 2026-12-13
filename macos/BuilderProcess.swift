@@ -12,10 +12,12 @@ extension Connection {
         var environment = ProcessInfo.processInfo.environment
         let paths = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"]
             + (environment["PATH"] ?? "").split(separator: ":").map(String.init)
-        for tool in ["fastlane", "node", "npm", "python3", "curl"] {
-            guard paths.contains(where: { files.isExecutableFile(atPath: $0 + "/" + tool) }) else {
-                throw BuilderError("Install \(tool) and start the builder again.")
-            }
+        let missing = ["fastlane", "node", "npm", "python3", "curl"].filter { tool in
+            !paths.contains { files.isExecutableFile(atPath: $0 + "/" + tool) }
+        }
+        if !missing.isEmpty {
+            let tools = ListFormatter.localizedString(byJoining: missing)
+            throw BuilderError("Install \(tools), then try again.")
         }
         environment["PATH"] = paths.joined(separator: ":")
         environment["LANG"] = environment["LANG"] ?? "en_US.UTF-8"

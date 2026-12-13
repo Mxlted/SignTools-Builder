@@ -7,7 +7,7 @@ final class BonjourDiscovery {
     private var report: ((String, Activity.Kind) -> Void)?
 
     func publish(_ connection: Connection, report: @escaping (String, Activity.Kind) -> Void) {
-        guard service == nil, !connection.address.hasPrefix("127.") else { return }
+        guard service == nil, !connection.isLocal else { return }
         guard let interface = Connection.localInterfaces.first(where: { $0.address == connection.address }) else {
             report("Bonjour could not find the selected network interface.", .failure)
             return
@@ -25,7 +25,7 @@ final class BonjourDiscovery {
                 if error != kDNSServiceErr_NoError {
                     discovery.failed(error)
                 } else if flags & UInt32(kDNSServiceFlagsAdd) != 0, let name {
-                    discovery.report?("Bonjour is advertising “\(String(cString: name))”.", .discovery)
+                    discovery.report?("Discoverable as “\(String(cString: name))” via Bonjour", .discovery)
                 }
             }
         }, Unmanaged.passUnretained(self).toOpaque())

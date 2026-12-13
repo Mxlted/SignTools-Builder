@@ -1,47 +1,146 @@
 import AppKit
-import Darwin
+import Combine
 import SwiftUI
 
-@main
 @MainActor
-struct BuilderApplication {
-    static func main() {
-        umask(0o077)
-        signal(SIGPIPE, SIG_IGN)
-        let app = NSApplication.shared
-        let delegate = AppDelegate()
-        app.delegate = delegate
-        app.setActivationPolicy(.regular)
-        withExtendedLifetime(delegate) { app.run() }
+final class BuilderPreferences: ObservableObject {
+    private let defaults: UserDefaults
+    @Published var menuBar: Bool {
+        didSet { defaults.set(menuBar, forKey: "RunInMenuBar") }
+    }
+    @Published var autoStart: Bool {
+        didSet { defaults.set(autoStart, forKey: "StartOnOpen") }
+    }
+    @Published var showingSettings = false
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        defaults.register(defaults: ["RunInMenuBar": true, "StartOnOpen": true])
+        menuBar = defaults.bool(forKey: "RunInMenuBar")
+        autoStart = defaults.bool(forKey: "StartOnOpen")
+    }
+}
+
+// Intercept the yellow button and Cmd-M before macOS creates a Dock thumbnail.
+private final class MainWindow: NSWindow {
+    var minimizeToMenuBar: (() -> Bool)?
+
+    override func miniaturize(_ sender: Any?) {
+        if minimizeToMenuBar?() != true { super.miniaturize(sender) }
     }
 }
 
 @MainActor
-private final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelegate {
     private let session = BuilderSession()
-    private var window: NSWindow!
+    private let preferences: BuilderPreferences
+    private var window: MainWindow!
+    private(set) var statusItem: NSStatusItem?
+    private var subscriptions = Set<AnyCancellable>()
+
+    init(preferences: BuilderPreferences) {
+        self.preferences = preferences
+        super.init()
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         installMenus()
-        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 654, height: 438),
-                          styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
-                          backing: .buffered, defer: false)
+        window = MainWindow(contentRect: NSRect(x: 0, y: 0, width: 660, height: 496),
+                            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+                            backing: .buffered, defer: false)
         window.title = "SignTools Builder"
-        window.titleVisibility = .hidden
+        window.titlebarSeparatorStyle = .none
+        let settings = NSButton(image: NSImage(systemSymbolName: "gearshape", accessibilityDescription: "Settings")!,
+                                target: self, action: #selector(showSettings))
+        settings.isBordered = false
+        settings.toolTip = "Settings (⌘,)"
+        settings.frame.size = NSSize(width: 40, height: 28)
+        let accessory = NSTitlebarAccessoryViewController()
+        accessory.layoutAttribute = .right
+        accessory.view = settings
+        window.addTitlebarAccessoryViewController(accessory)
         window.titlebarAppearsTransparent = true
-        window.backgroundColor = .windowBackgroundColor
+        window.backgroundColor = Palette.paperColor
         window.isReleasedWhenClosed = false
-        window.contentView = NSHostingView(rootView: BuilderWindow(session: session))
-        window.contentMinSize = NSSize(width: 540, height: 390)
+        window.delegate = self
+        window.minimizeToMenuBar = { [weak self] in self?.hideInMenuBar() ?? false }
+        window.contentView = NSHostingView(rootView: BuilderWindow(session: session, preferences: preferences))
+        window.contentMinSize = NSSize(width: 568, height: 434)
         window.center()
         window.setFrameAutosaveName("BuilderWindow")
+        preferences.$menuBar.removeDuplicates().sink { [weak self] enabled in
+            self?.setMenuBar(enabled)
+        }.store(in: &subscriptions)
+        session.$state.combineLatest(session.$queued).sink { [weak self] state, queued in
+            self?.updateStatus(state, queued: queued)
+        }.store(in: &subscriptions)
         window.makeKeyAndOrderFront(nil)
-        session.start()
+        session.open(startAutomatically: preferences.autoStart)
+    }
+
+    private func setMenuBar(_ enabled: Bool) {
+        if enabled {
+            let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+            let menu = NSMenu()
+            menu.delegate = self
+            item.menu = menu
+            statusItem = item
+            updateStatus(session.state, queued: session.queued)
+        } else if let item = statusItem {
+            NSStatusBar.system.removeStatusItem(item)
+            statusItem = nil
+            if NSApp.activationPolicy() == .accessory { showBuilderWindow(nil) }
+        }
+    }
+
+    private func statusText(_ state: BuilderState, queued: Int) -> String {
+        state.title + (queued > 0 ? " · \(queued) queued" : "")
+    }
+
+    private func updateStatus(_ state: BuilderState, queued: Int) {
+        guard let button = statusItem?.button else { return }
+        let status = statusText(state, queued: queued)
+        let title = "SignTools Builder — " + status
+        button.image = state.menuBarImage
+        button.toolTip = title
+        button.setAccessibilityLabel(title)
+        statusItem?.menu?.items.first?.title = status
+    }
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.removeAllItems()
+        let status = statusText(session.state, queued: session.queued)
+        menu.addItem(withTitle: status, action: nil, keyEquivalent: "")
+        if let connection = session.connection {
+            menu.addItem(withTitle: connection.url, action: nil, keyEquivalent: "")
+        }
+        menu.addItem(.separator())
+        menu.addItem(withTitle: "Show SignTools Builder", action: #selector(showBuilderWindow(_:)), keyEquivalent: "").target = self
+        menu.addItem(withTitle: session.actionName, action: session.canToggle ? #selector(toggleBuilder) : nil,
+                     keyEquivalent: "").target = self
+        if session.connection != nil {
+            menu.addItem(withTitle: "Copy Service Config", action: #selector(copyConfig), keyEquivalent: "").target = self
+        }
+        menu.addItem(.separator())
+        menu.addItem(withTitle: "Settings…", action: #selector(showSettings), keyEquivalent: ",").target = self
+        menu.addItem(withTitle: "Quit SignTools Builder", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+    }
+
+    @objc private func toggleBuilder() { session.toggle() }
+
+    @objc private func copyConfig() {
+        if let connection = session.connection {
+            Clipboard.copy(connection.serviceConfiguration, secret: true)
+        }
     }
 
     private func installMenus() {
         let mainMenu = NSMenu()
         let appMenu = NSMenu()
+        appMenu.addItem(withTitle: "About SignTools Builder", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        appMenu.addItem(.separator())
+        appMenu.addItem(withTitle: "Settings…", action: #selector(showSettings), keyEquivalent: ",").target = self
+        appMenu.addItem(.separator())
         appMenu.addItem(withTitle: "Hide SignTools Builder", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         let hideOthers = appMenu.addItem(withTitle: "Hide Others", action: #selector(NSApplication.hideOtherApplications(_:)), keyEquivalent: "h")
         hideOthers.keyEquivalentModifierMask = [.command, .option]
@@ -53,12 +152,14 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         file.addItem(withTitle: "Close Window", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
         mainMenu.addItem(withTitle: "File", action: nil, keyEquivalent: "").submenu = file
         let edit = NSMenu(title: "Edit")
+        edit.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
+        edit.addItem(withTitle: "Redo", action: Selector(("redo:")), keyEquivalent: "Z")
+        edit.addItem(.separator())
         edit.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
         edit.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
         edit.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
         edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
         mainMenu.addItem(withTitle: "Edit", action: nil, keyEquivalent: "").submenu = edit
-
         let windows = NSMenu(title: "Window")
         windows.addItem(withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
         windows.addItem(withTitle: "Zoom", action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")
@@ -69,14 +170,30 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.windowsMenu = windows
     }
 
+    private func hideInMenuBar() -> Bool {
+        guard statusItem != nil else { return false }
+        window.orderOut(nil)
+        NSApp.setActivationPolicy(.accessory)
+        return true
+    }
+
+    func windowShouldClose(_ sender: NSWindow) -> Bool { !hideInMenuBar() }
+
     @objc private func showBuilderWindow(_ sender: Any?) {
+        if NSApp.activationPolicy() != .regular { NSApp.setActivationPolicy(.regular) }
         if window.isMiniaturized { window.deminiaturize(sender) }
+        NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(sender)
     }
 
+    @objc private func showSettings() {
+        showBuilderWindow(nil)
+        if window.attachedSheet == nil { preferences.showingSettings = true }
+    }
+
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
-        if !hasVisibleWindows { showBuilderWindow(sender) }
-        return true
+        showBuilderWindow(sender)
+        return false
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {

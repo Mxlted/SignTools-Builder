@@ -1,12 +1,14 @@
 # Changelog
 
-## Unreleased
+## [1.4.1](https://github.com/Mxlted/SignTools-Builder/releases/tag/v1.4.1) (2026-12-22)
 
-- See why a signing job failed and open its log. Keys, account names and passwords used for the job are hidden.
-- Get a notification and a mark on the menu bar stamp when signing fails while the window is out of sight.
-- Confirm setup in the window when SignTools first connects, and see when it last did.
-- Find out when the Mac’s network address changes, switch to the new one, and resume when a lost address returns.
-- Open the app at login from Settings.
+- Follow the setup steps in the window until SignTools connects. After that, connection details fold away to leave room for Activity.
+- See which app is being signed, cancel one job without stopping the builder, and find out why a job failed. Keys, account names and passwords used for the job are hidden from its log.
+- Keep Activity between launches, with dates on older entries and undo for Clear History.
+- Get a notification and a mark on the menu bar stamp when something fails while the window is out of sight.
+- Recover from more problems: a changed network address, a stopped worker, a port conflict or missing tools.
+- Open the app at login and keep the Mac awake from the new Settings window.
+- Use the new Builder and Help menus, VoiceOver announcements and Increase Contrast.
 
 ## [1.4.0](https://github.com/Mxlted/SignTools-Builder/releases/tag/v1.4.0) (2026-12-13)
 

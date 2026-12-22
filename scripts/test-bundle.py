@@ -7,6 +7,7 @@ import socket
 import subprocess
 import tempfile
 import time
+import zipfile
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
@@ -22,6 +23,11 @@ def check_worker(directory):
 set -eu
 test "$FIXTURE_VALUE" = received
 touch ../started
+if [ -f ../wait ]; then
+    trap 'touch ../interrupted; exit 1' INT
+    cp ../app.ipa unsigned.ipa
+    while :; do sleep 0.05; done
+fi
 while [ ! -f ../release ]; do sleep 0.05; done
 if [ -f ../fail ]; then
     printf 'Traceback (most recent call last):\\n  File "sign.py"\\nException: Rejected %s\\n' "$FIXTURE_VALUE"
@@ -86,14 +92,33 @@ echo bundle-smoke-passed
                 assert time.monotonic() < deadline, "Fixture job did not fail: " + status
                 time.sleep(0.05)
 
+            # Cancel one job by name. The builder keeps running.
+            with zipfile.ZipFile(directory / "app.ipa", "w") as archive:
+                archive.writestr("Payload/Fixture App.app/Info.plist", "")
+            (directory / "wait").touch()
+            request("/trigger", b"")
+            events = []
+            while not events or events[-1]["event"] != "jobApp":
+                assert select.select([worker.stdout], [], [], 10)[0] or events, "Job did not name its app"
+                events.append(json.loads(worker.stdout.readline()))
+            job = [event["detail"] for event in events if event["event"] == "jobStarted"][-1]
+            worker.stdin.write("cancel another-job\ncancel " + job + "\n")
+            worker.stdin.flush()
+            while events[-1]["event"] != "jobCancelled":
+                events.append(json.loads(worker.stdout.readline()))
+            assert (directory / "interrupted").exists(), "Signer was not given time to clean up"
+            assert "Active jobs: 0" in request("/status")
+
             worker.stdin.close()
             assert worker.wait(timeout=10) == 0
-            events = [json.loads(line) for line in worker.stdout]
+            events += [json.loads(line) for line in worker.stdout]
             kinds = [event["event"] for event in events]
             assert [e["detail"] for e in events if e["event"] == "contact"] == ["127.0.0.1"], events
             assert kinds[0] == "contact", events  # Requests without the key do not count.
             assert [kind for kind in kinds if kind not in ("queue", "contact")] == \
-                ["jobStarted", "jobSucceeded"] * 3 + ["jobStarted", "jobFailed"], events
+                ["jobStarted", "jobSucceeded"] * 3 + ["jobStarted", "jobFailed"] + \
+                ["jobStarted", "jobApp", "jobCancelled"], events
+            assert events[kinds.index("jobApp")]["detail"] == "Fixture App", events
             failure = next(event for event in events if event["event"] == "jobFailed")
             assert failure["detail"] == "Rejected [hidden]", failure
             assert "Traceback" in failure["log"] and "received" not in failure["log"], failure

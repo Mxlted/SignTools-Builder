@@ -4,8 +4,18 @@ import Security
 import SystemConfiguration
 
 struct BuilderError: LocalizedError {
+    /// What the main button should offer instead of trying again.
+    enum Recovery: Equatable { case editConnection, copyCommand(String) }
+
     let errorDescription: String?
-    init(_ message: String) { errorDescription = message }
+    /// A shorter statement of the problem for the history.
+    let note: String?
+    let recovery: Recovery?
+    init(_ message: String, note: String? = nil, recovery: Recovery? = nil) {
+        errorDescription = message
+        self.note = note
+        self.recovery = recovery
+    }
 }
 
 struct Connection: Codable, Equatable {

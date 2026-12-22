@@ -2,9 +2,16 @@ import AppKit
 import SwiftUI
 
 enum Palette {
-    private static func color(_ light: Int, _ dark: Int) -> NSColor {
+    // The last two values apply when Increase Contrast is on.
+    private static func color(_ light: Int, _ dark: Int, _ strongLight: Int? = nil, _ strongDark: Int? = nil) -> NSColor {
         NSColor(name: nil) { appearance in
-            let rgb = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? dark : light
+            let rgb: Int
+            switch appearance.bestMatch(from: [.aqua, .darkAqua, .accessibilityHighContrastAqua, .accessibilityHighContrastDarkAqua]) {
+            case .darkAqua?: rgb = dark
+            case .accessibilityHighContrastAqua?: rgb = strongLight ?? light
+            case .accessibilityHighContrastDarkAqua?: rgb = strongDark ?? dark
+            default: rgb = light
+            }
             return NSColor(srgbRed: CGFloat(rgb >> 16) / 255,
                            green: CGFloat((rgb >> 8) & 255) / 255,
                            blue: CGFloat(rgb & 255) / 255, alpha: 1)
@@ -13,13 +20,15 @@ enum Palette {
 
     static let paperColor = color(0xF6F2E9, 0x2C2926)
     static let paper = Color(nsColor: paperColor)
-    static let surface = Color(nsColor: color(0xFFFDF8, 0x211F1D))
+    static let surfaceColor = color(0xFFFDF8, 0x211F1D)
+    static let surface = Color(nsColor: surfaceColor)
     static let ink = Color(nsColor: color(0x29241E, 0xF9F5EC))
-    static let muted = Color(nsColor: color(0x6A635A, 0xBDB6AA))
-    static let rule = Color(nsColor: color(0xDCD6CB, 0x49443F))
-    static let accent = Color(nsColor: color(0xAD351B, 0xFF916E))
+    static let muted = Color(nsColor: color(0x6A635A, 0xBDB6AA, 0x463F37, 0xE0DACE))
+    static let rule = Color(nsColor: color(0xDCD6CB, 0x49443F, 0x857D72, 0x968E82))
+    static let border = Color(nsColor: color(0xD6D3CD, 0x4A4745, 0x6A635A, 0xBDB6AA))
+    static let accent = Color(nsColor: color(0xAD351B, 0xFF916E, 0x8A2410, 0xFFB39A))
     static let selection = Color(nsColor: color(0xAD351B, 0xAC422A))
-    static let green = Color(nsColor: color(0x306A48, 0x8BCEA3))
+    static let green = Color(nsColor: color(0x306A48, 0x8BCEA3, 0x1F4F33, 0xAEE3C1))
     static let vermilion = Color(nsColor: color(0xB63718, 0xFD926C))
     static let onVermilion = Color(nsColor: color(0xFFFAF0, 0x31170E))
 }
@@ -65,7 +74,8 @@ struct ToolButtonStyle: ButtonStyle {
                     .shadow(color: .black.opacity(icon ? 0 : 0.04), radius: 1, y: 1)
                 shape.fill(Palette.ink.opacity(configuration.isPressed ? 0.13 : (hovering && enabled ? 0.06 : 0)))
                 if !icon && role != .start {
-                    shape.strokeBorder(Palette.ink.opacity(hovering ? 0.36 : 0.19))
+                    shape.strokeBorder(Palette.border)
+                    shape.strokeBorder(Palette.ink.opacity(hovering && enabled ? 0.2 : 0))
                 }
             }
             .opacity(enabled ? 1 : 0.48)

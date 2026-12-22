@@ -15,7 +15,7 @@ func prepareAppSession() {
 	signal.Ignore(syscall.SIGPIPE)
 }
 
-func runAppJob(ctx context.Context, cmd *exec.Cmd) error {
+func runAppJob(session, ctx context.Context, cmd *exec.Cmd) error {
 	tempDir, err := os.MkdirTemp(cmd.Dir, ".tmp-")
 	if err != nil {
 		return err
@@ -36,15 +36,20 @@ func runAppJob(ctx context.Context, cmd *exec.Cmd) error {
 	case <-ctx.Done():
 		// Let sign.py run its finally block, including temporary keychain cleanup.
 		_ = syscall.Kill(group, syscall.SIGINT)
-		timer := time.NewTimer(2 * time.Second)
+		// It also tells SignTools the job failed, so allow time for that unless the app is waiting to quit.
 		select {
-		case <-finished:
-			timer.Stop()
-			_ = syscall.Kill(group, syscall.SIGKILL)
-		case <-timer.C:
-			_ = syscall.Kill(group, syscall.SIGKILL)
-			<-finished
+		case err := <-finished:
+			finished <- err
+		case <-session.Done():
+			select {
+			case err := <-finished:
+				finished <- err
+			case <-time.After(2 * time.Second):
+			}
+		case <-time.After(10 * time.Second):
 		}
+		_ = syscall.Kill(group, syscall.SIGKILL)
+		<-finished
 		// A forced interruption can preempt the signer's cleanup. Only its
 		// job-local temporary keychains belong to this session.
 		keychains, _ := filepath.Glob(filepath.Join(cmd.Dir, "ios-signer-*.keychain-db"))

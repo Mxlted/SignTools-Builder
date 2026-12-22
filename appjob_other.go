@@ -9,4 +9,4 @@ import (
 
 func prepareAppSession() {}
 
-func runAppJob(_ context.Context, cmd *exec.Cmd) error { return cmd.Run() }
+func runAppJob(_, _ context.Context, cmd *exec.Cmd) error { return cmd.Run() }

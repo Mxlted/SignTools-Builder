@@ -3,7 +3,6 @@ import SwiftUI
 struct BuilderWindow: View {
     @ObservedObject var session: BuilderSession
     @ObservedObject var preferences: BuilderPreferences
-    @State private var editing = false
     @State private var showingHelp = false
 
     var body: some View {
@@ -21,13 +20,10 @@ struct BuilderWindow: View {
         .foregroundStyle(Palette.ink)
         .background(Palette.paper.ignoresSafeArea())
         .tint(Palette.accent)
-        .sheet(isPresented: $editing) {
+        .sheet(isPresented: $preferences.editingConnection) {
             if let connection = session.connection {
                 ConnectionEditor(initial: connection, session: session)
             }
-        }
-        .sheet(isPresented: $preferences.showingSettings) {
-            SettingsView(preferences: preferences)
         }
     }
 
@@ -47,20 +43,42 @@ struct BuilderWindow: View {
                 .font(.system(size: 13, weight: .medium))
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+            actions
+        }
+        .padding(.leading, 21).padding(.trailing, 26)
+        .padding(.top, 10).padding(.bottom, 21)
+    }
+
+    // When trying again can't help yet, lead with what will.
+    @ViewBuilder private var actions: some View {
+        if session.state == .failed, let recovery = session.recovery {
+            VStack(spacing: 8) {
+                switch recovery {
+                case .editConnection:
+                    Button("Edit Connection") { preferences.editingConnection = true }
+                        .buttonStyle(ToolButtonStyle(.start))
+                case .copyCommand(let command):
+                    CopyButton(value: command, label: "Copy Install Command", secret: false)
+                        .help(command)
+                }
+                Button("Try Again", action: session.toggle)
+                    .buttonStyle(.link).foregroundStyle(Palette.accent)
+                    .disabled(!session.canToggle)
+            }
+            .fixedSize()
+        } else {
             Button(action: session.toggle) {
                 HStack(spacing: 8) {
-                    Image(systemName: session.state == .failed ? "arrow.clockwise" : (session.hasProcess ? "stop.fill" : "play.fill"))
+                    Image(systemName: session.state == .failed ? "arrow.clockwise" : (session.isRunning ? "stop.fill" : "play.fill"))
                         .font(.system(size: 11, weight: .bold))
                     Text(session.actionName).lineLimit(1)
                 }
             }
-            .buttonStyle(ToolButtonStyle(session.hasProcess ? .stop : .start))
+            .buttonStyle(ToolButtonStyle(session.isRunning ? .stop : .start))
             .fixedSize()
             .accessibilityLabel(session.actionName)
             .disabled(!session.canToggle)
         }
-        .padding(.leading, 21).padding(.trailing, 26)
-        .padding(.top, 10).padding(.bottom, 21)
     }
 
     @ViewBuilder private var statusDetail: some View {
@@ -84,7 +102,7 @@ struct BuilderWindow: View {
         switch session.state {
         case .starting, .stopping:
             ProgressView().controlSize(.small)
-            Text(session.state == .starting ? "Opening connection…" : "Closing connection…")
+            Text(session.retrying ? "Restarting after a problem…" : session.state == .starting ? "Opening connection…" : "Closing connection…")
         case .listening:
             Circle().fill(Palette.green).frame(width: 8, height: 8)
             Text("Online")
@@ -114,33 +132,89 @@ struct BuilderWindow: View {
     }
 
     @ViewBuilder private var connectionSection: some View {
+        if let settings = session.connection {
+            if session.contact == nil && !session.addressMissing {
+                setup(settings)
+            } else {
+                connection(settings)
+            }
+        } else {
+            VStack(alignment: .leading, spacing: 12) {
+                SectionHeading("Connection")
+                Text("Connection unavailable").foregroundStyle(Palette.muted)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.top, 20).padding(.bottom, 18)
+        }
+    }
+
+    /// Until SignTools connects, the steps that get it there take the place of the details.
+    private func setup(_ settings: Connection) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 6) {
-                SectionHeading("Connection")
-                Button { showingHelp = true } label: {
-                    Image(systemName: "info.circle").font(.system(size: 13))
-                }
-                .buttonStyle(ToolButtonStyle(.icon))
-                .accessibilityLabel("How to connect SignTools")
-                .help("How to connect SignTools")
-                .popover(isPresented: $showingHelp, arrowEdge: .bottom) {
-                    ConnectionHelp(local: session.connection?.isLocal == true)
-                }
+                SectionHeading(session.hasConnectedBefore ? "Update SignTools" : "Connect SignTools")
                 Spacer()
-                if let settings = session.connection {
-                    CopyButton(value: settings.serviceConfiguration, label: "Copy Service Config", secret: true)
-                    Button { editing = true } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: "pencil").font(.system(size: 12, weight: .medium))
-                            Text("Edit")
+                editButton
+            }
+            SetupSteps(local: settings.isLocal) {
+                CopyButton(value: settings.serviceConfiguration, label: "Copy Service Config", secret: true)
+            }
+            Rule()
+            Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 6) {
+                connectionRow("Builder URL", symbol: "link", value: settings.url, copyLabel: "Copy URL")
+            }
+        }
+        .padding(.top, 20).padding(.bottom, 12)
+    }
+
+    private func connection(_ settings: Connection) -> some View {
+        let expanded = preferences.showingConnection || session.addressMissing
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 6) {
+                if session.addressMissing {
+                    SectionHeading("Connection")
+                } else {
+                    Button { preferences.showingConnection.toggle() } label: {
+                        HStack(spacing: 7) {
+                            SectionHeading("Connection")
+                            Image(systemName: "chevron.right").font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(Palette.muted)
+                                .rotationEffect(.degrees(expanded ? 90 : 0))
                         }
+                        .frame(minHeight: 28)
+                        .contentShape(Rectangle())
                     }
-                    .buttonStyle(ToolButtonStyle(.small))
-                    .accessibilityLabel("Edit Connection")
-                    .disabled(session.state == .stopping)
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Connection details")
+                    .accessibilityValue(expanded ? "Expanded" : "Collapsed")
+                    .help(expanded ? "Hide connection details" : "Show connection details")
+                }
+                if expanded {
+                    Button { showingHelp = true } label: {
+                        Image(systemName: "info.circle").font(.system(size: 13))
+                    }
+                    .buttonStyle(ToolButtonStyle(.icon))
+                    .accessibilityLabel("How to connect SignTools")
+                    .help("How to connect SignTools")
+                    .popover(isPresented: $showingHelp, arrowEdge: .bottom) {
+                        VStack(alignment: .leading, spacing: 12) {
+                            SectionHeading("Connect SignTools")
+                            SetupSteps(local: settings.isLocal) { EmptyView() }
+                        }
+                        .foregroundStyle(Palette.ink)
+                        .padding(20).frame(width: 340)
+                        .background(Palette.surface)
+                    }
+                    Spacer()
+                    CopyButton(value: settings.serviceConfiguration, label: "Copy Service Config", secret: true)
+                    editButton
+                } else {
+                    Spacer()
+                    contactText.foregroundStyle(Palette.muted)
                 }
             }
-            if let settings = session.connection {
+            .frame(minHeight: 28)
+            if expanded {
                 Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 6) {
                     connectionRow("Builder URL", symbol: "link", value: settings.url, copyLabel: "Copy URL")
                     if session.addressMissing, let address = session.newAddress {
@@ -156,11 +230,32 @@ struct BuilderWindow: View {
                     connectionRow("Authentication key", symbol: "key", value: settings.key, copyLabel: "Copy Key", secret: true)
                     contactRow
                 }
-            } else {
-                Text("Connection unavailable").foregroundStyle(Palette.muted)
             }
         }
-        .padding(.top, 20).padding(.bottom, 18)
+        .padding(.vertical, expanded ? 18 : 11)
+    }
+
+    private var editButton: some View {
+        Button { preferences.editingConnection = true } label: {
+            HStack(spacing: 5) {
+                Image(systemName: "pencil").font(.system(size: 12, weight: .medium))
+                Text("Edit")
+            }
+        }
+        .buttonStyle(ToolButtonStyle(.small))
+        .accessibilityLabel("Edit Connection")
+        .disabled(session.state == .stopping)
+    }
+
+    @ViewBuilder private var contactText: some View {
+        if let contact = session.contact {
+            TimelineView(.periodic(from: .now, by: 30)) { context in
+                Text(Self.lastContact(contact.date, now: context.date))
+            }
+            .help("From \(contact.source), \(contact.date.formatted(date: .long, time: .shortened))")
+        } else {
+            Text("Not connected yet")
+        }
     }
 
     private var contactRow: some View {
@@ -169,17 +264,7 @@ struct BuilderWindow: View {
                 .frame(width: 18).foregroundStyle(Palette.muted)
                 .accessibilityHidden(true)
             Text("SignTools").foregroundStyle(Palette.muted)
-            Group {
-                if let contact = session.contact {
-                    TimelineView(.periodic(from: .now, by: 30)) { context in
-                        Text(Self.lastContact(contact.date, now: context.date))
-                    }
-                    .help("From \(contact.source), \(contact.date.formatted(date: .long, time: .shortened))")
-                } else {
-                    Text("Not connected yet. Copy the service config, then restart SignTools.")
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
+            contactText
             .font(.system(size: 13, weight: .medium))
             .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
             Color.clear.frame(width: 28, height: 1)
@@ -216,22 +301,36 @@ struct BuilderWindow: View {
     }
 }
 
-private struct ConnectionHelp: View {
+struct SetupSteps<Accessory: View>: View {
     let local: Bool
+    @ViewBuilder let copy: Accessory
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            SectionHeading("Connect SignTools")
-            if local {
-                Text("If SignTools runs on another computer, click **Edit** and choose a network address.")
+        VStack(alignment: .leading, spacing: 10) {
+            step(1) {
+                HStack(spacing: 12) {
+                    Text("Copy the service config.")
+                    copy
+                }
             }
-            Text("Click **Copy Service Config**. Merge the copied block into **signer-cfg.yml** on your SignTools host, then restart SignTools.")
-            Text("The key travels over HTTP. Use a trusted network.")
-                .foregroundStyle(Palette.muted)
+            step(2) {
+                Text("On your SignTools host, merge it into **signer-cfg.yml**. Set **server_url** to an address this Mac can reach.")
+            }
+            step(3) { Text("Restart SignTools. This window changes when it connects.") }
+            Text(local ? "If SignTools runs on another computer, click **Edit** first and choose a network address."
+                 : "The key travels over HTTP. Use a trusted network.")
+                .font(.callout).foregroundStyle(Palette.muted)
+                .padding(.leading, 30)
         }
         .fixedSize(horizontal: false, vertical: true)
-        .foregroundStyle(Palette.ink)
-        .padding(20).frame(width: 308)
-        .background(Palette.surface)
+    }
+
+    private func step<Content: View>(_ number: Int, @ViewBuilder content: () -> Content) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
+            Text("\(number)").fontWeight(.semibold).monospacedDigit()
+                .foregroundStyle(Palette.muted).frame(width: 18)
+            content().frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .accessibilityElement(children: .contain)
     }
 }

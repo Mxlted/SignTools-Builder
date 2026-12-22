@@ -12,7 +12,13 @@ final class BuilderPreferences: ObservableObject {
     @Published var autoStart: Bool {
         didSet { defaults.set(autoStart, forKey: "StartOnOpen") }
     }
-    @Published var showingSettings = false
+    @Published var keepAwake: Bool {
+        didSet { defaults.set(keepAwake, forKey: "KeepAwake") }
+    }
+    @Published var showingConnection: Bool {
+        didSet { defaults.set(showingConnection, forKey: "ShowConnection") }
+    }
+    @Published var editingConnection = false
     @Published private(set) var loginItem = SMAppService.mainApp.status
     @Published private(set) var loginIssue: String?
 
@@ -21,6 +27,8 @@ final class BuilderPreferences: ObservableObject {
         defaults.register(defaults: ["RunInMenuBar": true, "StartOnOpen": true])
         menuBar = defaults.bool(forKey: "RunInMenuBar")
         autoStart = defaults.bool(forKey: "StartOnOpen")
+        keepAwake = defaults.bool(forKey: "KeepAwake")
+        showingConnection = defaults.bool(forKey: "ShowConnection")
     }
 
     // macOS owns this setting. The user can also change it in System Settings.
@@ -51,10 +59,11 @@ private final class MainWindow: NSWindow {
 }
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelegate, NSMenuItemValidation {
     private let session = BuilderSession()
     private let preferences: BuilderPreferences
     private var window: MainWindow!
+    private(set) var settingsWindow: NSWindow?
     private(set) var statusItem: NSStatusItem?
     private var subscriptions = Set<AnyCancellable>()
 
@@ -65,7 +74,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         installMenus()
-        window = MainWindow(contentRect: NSRect(x: 0, y: 0, width: 660, height: 530),
+        window = MainWindow(contentRect: NSRect(x: 0, y: 0, width: 660, height: 560),
                             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
                             backing: .buffered, defer: false)
         window.title = "SignTools Builder"
@@ -84,13 +93,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         window.isReleasedWhenClosed = false
         window.delegate = self
         window.minimizeToMenuBar = { [weak self] in self?.hideInMenuBar() ?? false }
-        window.contentView = NSHostingView(rootView: BuilderWindow(session: session, preferences: preferences))
-        window.contentMinSize = NSSize(width: 568, height: 468)
+        let content = NSHostingView(rootView: BuilderWindow(session: session, preferences: preferences))
+        // The window sets its own limits. As the content view, SwiftUI would replace them, and would
+        // stretch the window to fit text wrapped at zero width.
+        content.sizingOptions = []
+        content.frame = window.contentView!.bounds
+        content.autoresizingMask = [.width, .height]
+        window.contentView!.addSubview(content)
+        window.contentMinSize = NSSize(width: 568, height: 500)
         window.center()
         window.setFrameAutosaveName("BuilderWindow")
         preferences.$menuBar.removeDuplicates().sink { [weak self] enabled in
             self?.setMenuBar(enabled)
         }.store(in: &subscriptions)
+        preferences.$keepAwake.sink { [weak self] in self?.session.keepAwake = $0 }.store(in: &subscriptions)
         session.objectWillChange.receive(on: DispatchQueue.main).sink { [weak self] in
             self?.updateStatus()
         }.store(in: &subscriptions)
@@ -172,6 +188,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     @objc private func copyConfig() {
         if let connection = session.connection {
             Clipboard.copy(connection.serviceConfiguration, secret: true)
+            BuilderSession.announce("Service config copied")
+        }
+    }
+
+    @objc private func cancelJob() { session.confirmCancelJob() }
+
+    @objc private func editConnection() {
+        showBuilderWindow(nil)
+        if window.attachedSheet == nil { preferences.editingConnection = true }
+    }
+
+    @objc private func showHelp() {
+        NSWorkspace.shared.open(URL(string: "https://github.com/Mxlted/SignTools-Builder#readme")!)
+    }
+
+    func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        switch item.action {
+        case #selector(toggleBuilder):
+            item.title = session.actionName
+            return session.canToggle
+        case #selector(cancelJob): return session.state == .signing && !session.cancelling
+        case #selector(copyConfig): return session.connection != nil
+        case #selector(editConnection): return session.connection != nil && session.state != .stopping
+        default: return true
         }
     }
 
@@ -201,14 +241,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         edit.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
         edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
         mainMenu.addItem(withTitle: "Edit", action: nil, keyEquivalent: "").submenu = edit
+        let builder = NSMenu(title: "Builder")
+        builder.addItem(withTitle: "Start Builder", action: #selector(toggleBuilder), keyEquivalent: "r").target = self
+        builder.addItem(withTitle: "Cancel Current Job…", action: #selector(cancelJob), keyEquivalent: "").target = self
+        builder.addItem(.separator())
+        builder.addItem(withTitle: "Copy Service Config", action: #selector(copyConfig), keyEquivalent: "C").target = self
+        builder.addItem(withTitle: "Edit Connection…", action: #selector(editConnection), keyEquivalent: "e").target = self
+        mainMenu.addItem(withTitle: "Builder", action: nil, keyEquivalent: "").submenu = builder
         let windows = NSMenu(title: "Window")
         windows.addItem(withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
         windows.addItem(withTitle: "Zoom", action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")
         windows.addItem(.separator())
         windows.addItem(withTitle: "Show Builder Window", action: #selector(showBuilderWindow(_:)), keyEquivalent: "0").target = self
         mainMenu.addItem(withTitle: "Window", action: nil, keyEquivalent: "").submenu = windows
+        let help = NSMenu(title: "Help")
+        help.addItem(withTitle: "SignTools Builder Help", action: #selector(showHelp), keyEquivalent: "?").target = self
+        mainMenu.addItem(withTitle: "Help", action: nil, keyEquivalent: "").submenu = help
         NSApp.mainMenu = mainMenu
         NSApp.windowsMenu = windows
+        NSApp.helpMenu = help
     }
 
     private func hideInMenuBar() -> Bool {
@@ -228,8 +279,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
 
     @objc private func showSettings() {
-        showBuilderWindow(nil)
-        if window.attachedSheet == nil { preferences.showingSettings = true }
+        if settingsWindow == nil {
+            let settings = NSWindow(contentRect: .zero, styleMask: [.titled, .closable], backing: .buffered, defer: false)
+            settings.title = "SignTools Builder Settings"
+            settings.isReleasedWhenClosed = false
+            settings.titlebarAppearsTransparent = true
+            settings.backgroundColor = Palette.surfaceColor
+            let content = NSHostingController(rootView: SettingsView(preferences: preferences) { [weak settings] in settings?.close() })
+            content.sizingOptions = .preferredContentSize
+            settings.contentViewController = content
+            settings.center()
+            settings.setFrameAutosaveName("SettingsWindow")
+            settingsWindow = settings
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        settingsWindow?.makeKeyAndOrderFront(nil)
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {

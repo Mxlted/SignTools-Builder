@@ -23,15 +23,21 @@ var appSession = flag.Bool("app-session", false, "Read the key from stdin and st
 
 // The app holds the write end of this pipe for its entire session. macOS closes
 // it even on Force Quit. The key never needs to appear in process arguments.
-func readSessionKey(input io.Reader, cancel context.CancelFunc) (string, error) {
+func readSessionKey(input io.Reader, command func(string), cancel context.CancelFunc) (string, error) {
 	reader := bufio.NewReader(input)
 	key, err := reader.ReadString('\n')
 	if err != nil {
 		return "", fmt.Errorf("read session key: %w", err)
 	}
 	go func() {
-		_, _ = io.Copy(io.Discard, reader)
-		cancel()
+		defer cancel()
+		for {
+			line, err := reader.ReadString('\n')
+			if err != nil {
+				return
+			}
+			command(strings.TrimSuffix(line, "\n"))
+		}
 	}()
 	return strings.TrimSuffix(key, "\n"), nil
 }

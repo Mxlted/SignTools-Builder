@@ -23,6 +23,8 @@ struct WindowTests {
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         check(support.path.hasPrefix(URL(fileURLWithPath: home).path + "/"))
 
+        // AppKit saves window frames under this program's name, outside the temporary home directory.
+        UserDefaults.standard.removePersistentDomain(forName: ProcessInfo.processInfo.processName)
         let suite = "SignToolsBuilderTests." + UUID().uuidString
         let defaults = UserDefaults(suiteName: suite)!
         let preferences = BuilderPreferences(defaults: defaults)
@@ -37,6 +39,7 @@ struct WindowTests {
             await exerciseSession(defaults)
             await exercise(app, delegate, preferences, defaults)
             defaults.removePersistentDomain(forName: suite)
+            UserDefaults.standard.removePersistentDomain(forName: ProcessInfo.processInfo.processName)
             exit(0)
         }
         app.run()
@@ -127,6 +130,75 @@ struct WindowTests {
         session.toggle()
         await waitFor { !session.hasProcess }
         print("Setup confirmation, job failure and network address checks passed.")
+
+        // A job is named after its app, keeps the Mac awake, and can be cancelled on its own.
+        let commands = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        session.makeProcess = { _ in
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/bin/sh")
+            process.arguments = ["-c", """
+                read key; printf '%s\\n' "$@"; read command; echo "$command" > "$COMMANDS"
+                echo '{"event":"jobCancelled"}'; cat >/dev/null
+                """, "worker"] + events
+            process.environment = ["COMMANDS": commands.path]
+            return process
+        }
+        events = [ready, #"{"event":"jobStarted","detail":"job-id"}"#, #"{"event":"jobApp","detail":"Sample"}"#]
+        session.toggle()
+        await waitFor { session.title == "Signing Sample" }
+        check(session.isKeepingAwake && session.activity.first?.message == "Signing Sample…")
+        session.cancelJob("another-job")
+        check(!session.cancelling)
+        session.cancelJob("job-id")
+        check(session.cancelling)
+        await waitFor { session.state == .listening }
+        check(try! String(contentsOf: commands, encoding: .utf8) == "cancel job-id\n")
+        check(session.activity.first?.message == "Sample cancelled" && !session.cancelling && !session.isKeepingAwake)
+        session.keepAwake = true
+        check(session.isKeepingAwake)
+        session.toggle()
+        await waitFor { session.state == .stopped }
+        check(!session.isKeepingAwake)
+
+        // History survives a relaunch, and clearing it can be undone.
+        let history = session.activity.map(\.message)
+        check(BuilderSession(defaults: defaults).activity.map(\.message) == history)
+        session.clearActivity()
+        check(session.activity.isEmpty && BuilderSession(defaults: defaults).activity.isEmpty)
+        session.restoreActivity()
+        check(session.activity.map(\.message) == history && session.cleared.isEmpty)
+
+        // A crash is retried, then reported. The user can stop it between attempts.
+        var launches = 0
+        session.makeProcess = { _ in
+            launches += 1
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/false")
+            return process
+        }
+        session.retryDelays = [20_000_000, 20_000_000]
+        session.toggle()
+        await waitFor { session.state == .failed }
+        check(launches == 3 && !session.isRunning && session.actionName == "Try Again")
+        session.retryDelays = [60_000_000_000]
+        session.toggle()
+        await waitFor { session.retrying }
+        check(session.isRunning && session.actionName == "Stop Builder")
+        session.toggle()
+        check(session.state == .stopped && !session.isRunning && launches == 4)
+
+        // A port conflict leads with the edit that fixes it.
+        events = [#"{"event":"error","detail":"listen tcp: bind: address already in use"}"#]
+        session.makeProcess = { _ in
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/bin/sh")
+            process.arguments = ["-c", "read key; printf '%s\\n' \"$@\"", "worker"] + events
+            return process
+        }
+        session.toggle()
+        await waitFor { session.state == .failed && !session.hasProcess }
+        check(session.recovery == .editConnection && session.activity.first?.message == "Port 8090 is in use")
+        print("App name, cancellation, history, restart and recovery checks passed.")
     }
 
     private static func exercise(_ app: NSApplication, _ delegate: AppDelegate,
@@ -138,6 +210,10 @@ struct WindowTests {
             exit(1)
         }
         check(window.isVisible)
+        // The setup steps wrap. They must not stretch the window to fit a narrower one.
+        window.contentView?.layoutSubtreeIfNeeded()
+        try? await Task.sleep(nanoseconds: 200_000_000)
+        check(window.frame.height < 700 && window.contentMinSize == NSSize(width: 568, height: 500))
         delegate.menuNeedsUpdate(menu)
         check(menu.item(withTitle: "Start Builder") != nil)
         check(menu.item(withTitle: "Quit SignTools Builder") != nil)
@@ -153,6 +229,17 @@ struct WindowTests {
         check(!window.isVisible && app.activationPolicy() == .accessory)
         _ = delegate.applicationShouldHandleReopen(app, hasVisibleWindows: false)
         check(window.isVisible && app.activationPolicy() == .regular)
+
+        // Settings open on their own, without bringing back the main window.
+        window.performClose(nil)
+        delegate.menuNeedsUpdate(menu)
+        menu.performActionForItem(at: menu.indexOfItem(withTitle: "Settings…"))
+        check(delegate.settingsWindow?.isVisible == true && !window.isVisible)
+        delegate.settingsWindow?.performClose(nil)
+        check(delegate.settingsWindow?.isVisible == false)
+        _ = delegate.applicationShouldHandleReopen(app, hasVisibleWindows: false)
+        check(app.mainMenu?.item(withTitle: "Builder")?.submenu?.item(withTitle: "Edit Connection…") != nil)
+        check(app.helpMenu != nil)
 
         preferences.menuBar = false
         check(delegate.statusItem == nil)

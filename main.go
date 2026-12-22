@@ -53,7 +53,7 @@ func mainE() error {
 	defer cancelSession()
 	if *appSession {
 		prepareAppSession()
-		key, err := readSessionKey(os.Stdin, cancelSession)
+		key, err := readSessionKey(os.Stdin, handleCommand, cancelSession)
 		if err != nil {
 			return err
 		}
@@ -163,22 +163,28 @@ func mainE() error {
 }
 
 func runJob(session context.Context, timeout time.Duration, files, entrypoint string) {
-	ctx, cancel := context.WithTimeout(session, timeout)
+	job, cancelJob := context.WithCancel(session)
+	defer cancelJob()
+	ctx, cancel := context.WithTimeout(job, timeout)
 	defer cancel()
 	run := newRunLog()
 	lastRun.Store(run)
 	id := uuid.NewString()
 	if *appSession {
-		sendEvent("jobStarted", "")
+		setRunningJob(id, cancelJob)
+		defer setRunningJob("", nil)
+		sendEvent("jobStarted", id)
 	} else {
 		log.Println(id, "Running sign job")
 	}
-	hide, err := runSigner(ctx, files, entrypoint, run)
+	hide, err := runSigner(session, ctx, files, entrypoint, run)
 	run.finish(err)
 	if *appSession {
 		switch {
 		case session.Err() != nil:
 			// The owner is shutting down.
+		case err != nil && job.Err() != nil:
+			sendEvent("jobCancelled", "")
 		case err != nil:
 			cause, output := jobReport(run, err, hide)
 			sendReport("jobFailed", cause, output)
@@ -194,7 +200,7 @@ func runJob(session context.Context, timeout time.Duration, files, entrypoint st
 	log.Println(id, "Finished sign job")
 }
 
-func runSigner(ctx context.Context, files, entrypoint string, run *runLog) (hide []string, err error) {
+func runSigner(session, ctx context.Context, files, entrypoint string, run *runLog) (hide []string, err error) {
 	tempDir, err := os.MkdirTemp(".", "ios-signer")
 	if err != nil {
 		return hide, errors.WithMessage(err, "make temp dir")
@@ -218,7 +224,9 @@ func runSigner(ctx context.Context, files, entrypoint string, run *runLog) (hide
 	cmd.Stdout = run
 	cmd.Stderr = run
 	if *appSession {
-		err = runAppJob(ctx, cmd)
+		finishName := reportAppName(workDir, 500*time.Millisecond)
+		err = runAppJob(session, ctx, cmd)
+		finishName()
 	} else {
 		err = cmd.Run()
 	}

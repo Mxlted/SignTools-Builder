@@ -47,7 +47,11 @@ Stay compatible with upstream: the SignTools web service and its `builder.selfho
 - Detects a lost network address, offers the new one and resumes when the old one returns.
 - Can open at login; this is off by default.
 - Signs one job at a time and shows elapsed time and the number of queued jobs.
-- Lists recent activity, filterable to jobs, with copy and clear. It holds up to 100 entries in memory and does not survive a relaunch.
+- Cancels the current job without stopping the builder.
+- Lists recent activity, filterable to jobs, with copy, clear and undo. It keeps up to 100 entries between launches.
+- Shows setup steps until SignTools connects, then folds connection details away.
+- Restarts a worker that stops unexpectedly, up to three times, before asking for attention.
+- Keeps the Mac awake while signing and, optionally, while waiting for jobs.
 - Edits the listening address, port and authentication key. The key is masked and can be regenerated.
 - Copies the service config, URL or key.
 - Advertises the builder on the LAN through Bonjour.
@@ -55,14 +59,14 @@ Stay compatible with upstream: the SignTools web service and its `builder.selfho
 
 ### Limits to design around
 
-- The app reports when a job starts, succeeds or fails, but not the app's name or its progress. Jobs are numbered per launch.
+- The app reports when a job starts, succeeds, fails or is cancelled, but not its progress. A job has a number until the signer has downloaded the app and its name is known.
 - The builder requires its key on every HTTP route.
 - Connection settings are stored in a file readable only by the user's account.
 
 ### How it works today, open to change
 
 - SwiftUI and AppKit with no third-party Swift packages, a universal binary and macOS 13 or later.
-- One compact window for status, connection and activity, with settings and connection editing in sheets.
+- One compact window for status, connection and activity, with connection editing in a sheet and settings in a separate window.
 
 ### Terminology
 

@@ -88,7 +88,7 @@ struct ConnectionEditor: View {
                 Button("Cancel") { dismiss() }
                     .buttonStyle(ToolButtonStyle(.stop))
                     .keyboardShortcut(.cancelAction)
-                Button(session.hasProcess ? "Save and Restart" : "Save") {
+                Button(session.isRunning ? "Save and Restart" : "Save") {
                     do {
                         if try session.save(draft) { dismiss() }
                     } catch { issue = error.localizedDescription }

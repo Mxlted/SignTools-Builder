@@ -3,13 +3,10 @@ import SwiftUI
 
 struct SettingsView: View {
     @ObservedObject var preferences: BuilderPreferences
-    @Environment(\.dismiss) private var dismiss
+    let close: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
-            Text("Settings")
-                .font(.system(size: 23, weight: .semibold, design: .serif))
-                .accessibilityAddTraits(.isHeader)
             setting("Minimize and close to menu bar",
                     detail: "Keep signing with the Dock icon hidden. Click the stamp in the menu bar to reopen the window.",
                     value: $preferences.menuBar)
@@ -35,18 +32,16 @@ struct SettingsView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
-            HStack {
-                Spacer()
-                Button("Done") { dismiss() }
-                    .buttonStyle(ToolButtonStyle(.start))
-                    .keyboardShortcut(.defaultAction)
-            }
+            Rule()
+            setting("Keep this Mac awake",
+                    detail: "Prevent sleep while the builder waits for jobs. It always stays awake while signing. Closing a laptop’s lid still puts it to sleep.",
+                    value: $preferences.keepAwake)
         }
         .foregroundStyle(Palette.ink)
         .padding(24).frame(width: 426)
         .background(Palette.surface)
         .tint(Palette.accent)
-        .onExitCommand { dismiss() }
+        .onExitCommand(perform: close)
         .onAppear { preferences.refreshLoginItem() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             preferences.refreshLoginItem()

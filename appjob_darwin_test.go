@@ -26,7 +26,7 @@ func TestOwnerDisconnectStopsSigningDescendants(t *testing.T) {
 	if _, err := owner.WriteString("session-test-key\n"); err != nil {
 		t.Fatal(err)
 	}
-	if key, err := readSessionKey(input, cancel); err != nil || key != "session-test-key" {
+	if key, err := readSessionKey(input, func(string) {}, cancel); err != nil || key != "session-test-key" {
 		t.Fatalf("session handshake failed: %v", err)
 	}
 
@@ -37,7 +37,7 @@ func TestOwnerDisconnectStopsSigningDescendants(t *testing.T) {
 		wait`)
 	cmd.Dir = dir
 	finished := make(chan error, 1)
-	go func() { finished <- runAppJob(ctx, cmd) }()
+	go func() { finished <- runAppJob(ctx, ctx, cmd) }()
 	var child int
 	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); {
 		pid, _ := os.ReadFile(filepath.Join(dir, "child.pid"))

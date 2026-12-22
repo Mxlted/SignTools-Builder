@@ -4,6 +4,7 @@ struct ActivityList: View {
     @ObservedObject var session: BuilderSession
     @State private var jobsOnly = false
     @State private var openLog: Activity?
+    @Environment(\.undoManager) private var undoManager
 
     private var events: [Activity] {
         jobsOnly ? session.activity.filter { $0.kind.isJob } : session.activity
@@ -28,8 +29,11 @@ struct ActivityList: View {
                     }
                     .disabled(events.isEmpty)
                     Divider()
-                    Button("Clear History") { session.clearActivity() }
+                    Button("Clear History", action: clear)
                         .disabled(!session.activity.contains { $0.kind != .job })
+                    if !session.cleared.isEmpty {
+                        Button("Undo Clear History", action: undoClear)
+                    }
                 } label: {
                     Image(systemName: "ellipsis.circle").font(.system(size: 15))
                         .frame(width: 28, height: 28)
@@ -46,7 +50,7 @@ struct ActivityList: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                     .padding(.top, 10)
             } else {
-                ScrollView {
+                GeometryReader { area in ScrollView {
                     LazyVStack(alignment: .leading, spacing: 0) {
                         ForEach(events) { event in
                             HStack(alignment: .firstTextBaseline, spacing: 12) {
@@ -62,6 +66,12 @@ struct ActivityList: View {
                                             .font(.callout).foregroundStyle(Palette.muted)
                                             .lineLimit(4).help(detail)
                                     }
+                                    if event.kind == .job {
+                                        Button(session.cancelling ? "Cancelling…" : "Cancel Job") { session.confirmCancelJob() }
+                                            .buttonStyle(.link).font(.callout)
+                                            .foregroundStyle(session.cancelling ? Palette.muted : Palette.accent)
+                                            .disabled(session.cancelling)
+                                    }
                                     if event.log?.isEmpty == false {
                                         Button("Show Log") { openLog = event }
                                             .buttonStyle(.link).font(.callout)
@@ -70,7 +80,7 @@ struct ActivityList: View {
                                     }
                                 }
                                 .frame(maxWidth: .infinity, alignment: .leading)
-                                Text(event.date, format: .dateTime.hour().minute().second())
+                                Text(Self.time(event.date))
                                     .font(.system(size: 11).monospacedDigit())
                                     .foregroundStyle(Palette.muted)
                                     .fixedSize()
@@ -80,15 +90,35 @@ struct ActivityList: View {
                             .accessibilityElement(children: .combine)
                         }
                     }
-                    .padding(.trailing, 26)
+                    // A fixed width keeps times in line whether or not a scroll bar takes up space.
+                    .frame(width: max(0, area.size.width - 26))
+                    .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.bottom, 16)
-                }
+                } }
                 .padding(.trailing, -26)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
         .padding(.top, 17)
         .sheet(item: $openLog) { JobLogView(failure: $0) }
+    }
+
+    private static func time(_ date: Date) -> String {
+        if Calendar.current.isDateInToday(date) { return date.formatted(date: .omitted, time: .standard) }
+        return date.formatted(.dateTime.month(.abbreviated).day().hour().minute())
+    }
+
+    private func clear() {
+        session.clearActivity()
+        undoManager?.registerUndo(withTarget: session) { session in
+            MainActor.assumeIsolated { session.restoreActivity() }
+        }
+        undoManager?.setActionName("Clear History")
+    }
+
+    private func undoClear() {
+        undoManager?.removeAllActions(withTarget: session)
+        session.restoreActivity()
     }
 }
 
@@ -107,7 +137,8 @@ private extension Activity.Kind {
     var tint: Color {
         switch self {
         case .success: return Palette.green
-        case .failure, .jobFailure, .job: return Palette.accent
+        case .failure, .jobFailure: return Palette.accent
+        case .job: return Palette.ink
         default: return Palette.muted
         }
     }

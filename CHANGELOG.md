@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- See why a signing job failed and open its log. Keys, account names and passwords used for the job are hidden.
+- Get a notification and a mark on the menu bar stamp when signing fails while the window is out of sight.
+- Confirm setup in the window when SignTools first connects, and see when it last did.
+- Find out when the Mac’s network address changes, switch to the new one, and resume when a lost address returns.
+- Open the app at login from Settings.
+
 ## [1.4.0](https://github.com/Mxlted/SignTools-Builder/releases/tag/v1.4.0) (2026-12-13)
 
 - Redesigned the Mac window and app icon around a signing stamp, with light and dark appearances.

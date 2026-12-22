@@ -1,3 +1,4 @@
+import ServiceManagement
 import SwiftUI
 
 struct SettingsView: View {
@@ -16,6 +17,24 @@ struct SettingsView: View {
             setting("Start builder on launch",
                     detail: "Accept jobs as soon as you open the app.",
                     value: $preferences.autoStart)
+            Rule()
+            VStack(alignment: .leading, spacing: 10) {
+                setting("Open at login",
+                        detail: preferences.autoStart
+                            ? "Start signing again after this Mac restarts and you log in."
+                            : "Open the app when you log in. The builder stays stopped until you start it.",
+                        value: Binding(get: { preferences.openAtLogin }, set: { preferences.openAtLogin = $0 }))
+                if preferences.loginItem == .requiresApproval {
+                    Text("Allow SignTools Builder in System Settings to finish turning this on.")
+                        .font(.callout).foregroundStyle(Palette.accent)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Button("Open Login Items") { SMAppService.openSystemSettingsLoginItems() }
+                        .buttonStyle(ToolButtonStyle(.small))
+                } else if let issue = preferences.loginIssue {
+                    Text(issue).font(.callout).foregroundStyle(Palette.accent)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
             HStack {
                 Spacer()
                 Button("Done") { dismiss() }
@@ -28,6 +47,10 @@ struct SettingsView: View {
         .background(Palette.surface)
         .tint(Palette.accent)
         .onExitCommand { dismiss() }
+        .onAppear { preferences.refreshLoginItem() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            preferences.refreshLoginItem()
+        }
     }
 
     private func setting(_ title: String, detail: String, value: Binding<Bool>) -> some View {

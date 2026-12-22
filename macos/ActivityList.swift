@@ -3,6 +3,7 @@ import SwiftUI
 struct ActivityList: View {
     @ObservedObject var session: BuilderSession
     @State private var jobsOnly = false
+    @State private var openLog: Activity?
 
     private var events: [Activity] {
         jobsOnly ? session.activity.filter { $0.kind.isJob } : session.activity
@@ -22,7 +23,7 @@ struct ActivityList: View {
                 .frame(width: 104)
                 Menu {
                     Button("Copy \(jobsOnly ? "Job History" : "Activity")") {
-                        let lines = events.map { "\($0.date.formatted(date: .abbreviated, time: .standard))  \($0.message)" }
+                        let lines = events.map { "\($0.date.formatted(date: .abbreviated, time: .standard))  \($0.message)" + ($0.detail.map { ": " + $0 } ?? "") }
                         Clipboard.copy(lines.joined(separator: "\n"))
                     }
                     .disabled(events.isEmpty)
@@ -54,8 +55,21 @@ struct ActivityList: View {
                                     .foregroundStyle(event.kind.tint)
                                     .frame(width: 18)
                                     .accessibilityHidden(true)
-                                Text(event.message).textSelection(.enabled)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(event.message).textSelection(.enabled)
+                                    if let detail = event.detail {
+                                        Text(detail).textSelection(.enabled)
+                                            .font(.callout).foregroundStyle(Palette.muted)
+                                            .lineLimit(4).help(detail)
+                                    }
+                                    if event.log?.isEmpty == false {
+                                        Button("Show Log") { openLog = event }
+                                            .buttonStyle(.link).font(.callout)
+                                            .foregroundStyle(Palette.accent)
+                                            .accessibilityLabel("Show log for \(event.message)")
+                                    }
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
                                 Text(event.date, format: .dateTime.hour().minute().second())
                                     .font(.system(size: 11).monospacedDigit())
                                     .foregroundStyle(Palette.muted)
@@ -74,6 +88,7 @@ struct ActivityList: View {
             }
         }
         .padding(.top, 17)
+        .sheet(item: $openLog) { JobLogView(failure: $0) }
     }
 }
 

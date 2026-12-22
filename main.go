@@ -24,6 +24,8 @@ import (
 
 var secrets atomic.Value
 
+var authKey = flag.String("key", "", "Auth key the web service must use to talk to this server")
+
 // lastRun is the most recent sign job's *runLog, shown by /status.
 var lastRun atomic.Pointer[runLog]
 
@@ -43,7 +45,6 @@ func mainE() error {
 	port := flag.Uint64("port", 8090, "Listen port")
 	signFilesDir := flag.String("files", "", "Path to directory whose files "+
 		"will be included in each sign job. Should at least contain a signer script 'sign.py'")
-	authKey := flag.String("key", "", "Auth key the web service must use to talk to this server")
 	jobTimeout := flag.Uint64("timeout", 15, "Job timeout in minutes")
 	entrypoint := flag.String("entrypoint", "sign.py", "Entrypoint script to run when signing")
 	flag.Parse()
@@ -109,6 +110,9 @@ func mainE() error {
 	e.Use(middleware.KeyAuth(func(s string, c echo.Context) (bool, error) {
 		return subtle.ConstantTimeCompare([]byte(s), []byte(*authKey)) == 1, nil
 	}))
+	if *appSession {
+		e.Use(contactReporter(time.Minute))
+	}
 
 	e.GET("/status", func(c echo.Context) error {
 		res := c.Response()
@@ -169,14 +173,15 @@ func runJob(session context.Context, timeout time.Duration, files, entrypoint st
 	} else {
 		log.Println(id, "Running sign job")
 	}
-	err := runSigner(ctx, files, entrypoint, run)
+	hide, err := runSigner(ctx, files, entrypoint, run)
 	run.finish(err)
 	if *appSession {
 		switch {
 		case session.Err() != nil:
 			// The owner is shutting down.
 		case err != nil:
-			sendEvent("jobFailed", err.Error())
+			cause, output := jobReport(run, err, hide)
+			sendReport("jobFailed", cause, output)
 		default:
 			sendEvent("jobSucceeded", "")
 		}
@@ -189,18 +194,18 @@ func runJob(session context.Context, timeout time.Duration, files, entrypoint st
 	log.Println(id, "Finished sign job")
 }
 
-func runSigner(ctx context.Context, files, entrypoint string, run *runLog) error {
+func runSigner(ctx context.Context, files, entrypoint string, run *runLog) (hide []string, err error) {
 	tempDir, err := os.MkdirTemp(".", "ios-signer")
 	if err != nil {
-		return errors.WithMessage(err, "make temp dir")
+		return hide, errors.WithMessage(err, "make temp dir")
 	}
 	defer os.RemoveAll(tempDir)
 	workDir, err := filepath.Abs(tempDir)
 	if err != nil {
-		return errors.WithMessage(err, "get sign job dir absolute path")
+		return hide, errors.WithMessage(err, "get sign job dir absolute path")
 	}
 	if err := dirCopy.Copy(files, workDir); err != nil {
-		return errors.WithMessage(err, "copy sign files")
+		return hide, errors.WithMessage(err, "copy sign files")
 	}
 	cmd := exec.CommandContext(ctx, filepath.Join(workDir, entrypoint))
 	cmd.Dir = workDir
@@ -217,8 +222,12 @@ func runSigner(ctx context.Context, files, entrypoint string, run *runLog) error
 	} else {
 		err = cmd.Run()
 	}
+	if *appSession {
+		// The job files hold signing passwords and are about to be removed.
+		hide = jobSecrets(workDir, currentSecrets)
+	}
 	if err != nil && ctx.Err() == context.DeadlineExceeded {
 		err = errors.WithMessage(err, "timed out")
 	}
-	return errors.WithMessage(err, "sign script")
+	return hide, errors.WithMessage(err, "sign script")
 }

@@ -35,7 +35,7 @@ struct BuilderWindow: View {
         HStack(spacing: 18) {
             SigningStamp(state: session.state)
             VStack(alignment: .leading, spacing: 7) {
-                Text(session.state.title)
+                Text(session.title)
                     .font(.system(size: 30, weight: .semibold, design: .serif))
                     .tracking(-0.7)
                     .lineLimit(1).minimumScaleFactor(0.8)
@@ -64,6 +64,23 @@ struct BuilderWindow: View {
     }
 
     @ViewBuilder private var statusDetail: some View {
+        if session.addressMissing && (session.state == .listening || session.state == .failed) {
+            problemText(session.addressProblem)
+        } else {
+            stateDetail
+        }
+    }
+
+    private func problemText(_ text: String) -> some View {
+        Text(text)
+            .foregroundStyle(Palette.accent)
+            .font(.callout)
+            .lineLimit(3)
+            .fixedSize(horizontal: false, vertical: true)
+            .help(text)
+    }
+
+    @ViewBuilder private var stateDetail: some View {
         switch session.state {
         case .starting, .stopping:
             ProgressView().controlSize(.small)
@@ -72,7 +89,11 @@ struct BuilderWindow: View {
             Circle().fill(Palette.green).frame(width: 8, height: 8)
             Text("Online")
             Text("·").accessibilityHidden(true)
-            Text(session.connection?.isLocal == true ? "This Mac only" : "Local network")
+            if session.lastJobFailed {
+                Text("Last job failed").foregroundStyle(Palette.accent)
+            } else {
+                Text(session.connection?.isLocal == true ? "This Mac only" : "Local network")
+            }
         case .signing:
             ProgressView().controlSize(.small)
             if let start = session.jobStarted {
@@ -88,11 +109,7 @@ struct BuilderWindow: View {
             Text("·").accessibilityHidden(true)
             Text("Not accepting jobs")
         case .failed:
-            Text(session.problem ?? "Check Activity for details.")
-                .foregroundStyle(Palette.accent)
-                .font(.callout)
-                .lineLimit(3)
-                .help(session.problem ?? "")
+            problemText(session.problem ?? "Check Activity for details.")
         }
     }
 
@@ -126,13 +143,53 @@ struct BuilderWindow: View {
             if let settings = session.connection {
                 Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 6) {
                     connectionRow("Builder URL", symbol: "link", value: settings.url, copyLabel: "Copy URL")
+                    if session.addressMissing, let address = session.newAddress {
+                        GridRow {
+                            Color.clear.frame(width: 18, height: 1)
+                            Color.clear.frame(width: 1, height: 1)
+                            Button("Use \(address)") { session.useNewAddress() }
+                                .buttonStyle(ToolButtonStyle(.small))
+                                .help("Listen on this Mac’s current address and restart the builder")
+                                .padding(.bottom, 4)
+                        }
+                    }
                     connectionRow("Authentication key", symbol: "key", value: settings.key, copyLabel: "Copy Key", secret: true)
+                    contactRow
                 }
             } else {
                 Text("Connection unavailable").foregroundStyle(Palette.muted)
             }
         }
         .padding(.top, 20).padding(.bottom, 18)
+    }
+
+    private var contactRow: some View {
+        GridRow {
+            Image(systemName: "server.rack").font(.system(size: 13))
+                .frame(width: 18).foregroundStyle(Palette.muted)
+                .accessibilityHidden(true)
+            Text("SignTools").foregroundStyle(Palette.muted)
+            Group {
+                if let contact = session.contact {
+                    TimelineView(.periodic(from: .now, by: 30)) { context in
+                        Text(Self.lastContact(contact.date, now: context.date))
+                    }
+                    .help("From \(contact.source), \(contact.date.formatted(date: .long, time: .shortened))")
+                } else {
+                    Text("Not connected yet. Copy the service config, then restart SignTools.")
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .font(.system(size: 13, weight: .medium))
+            .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
+            Color.clear.frame(width: 28, height: 1)
+        }
+    }
+
+    private static func lastContact(_ date: Date, now: Date) -> String {
+        guard now.timeIntervalSince(date) >= 60 else { return "Connected just now" }
+        let formatter = RelativeDateTimeFormatter()
+        return "Last connected " + formatter.localizedString(for: date, relativeTo: now)
     }
 
     private func connectionRow(_ label: String, symbol: String, value: String, copyLabel: String,

@@ -1,5 +1,6 @@
 import AppKit
 import Combine
+import ServiceManagement
 import SwiftUI
 
 @MainActor
@@ -12,6 +13,8 @@ final class BuilderPreferences: ObservableObject {
         didSet { defaults.set(autoStart, forKey: "StartOnOpen") }
     }
     @Published var showingSettings = false
+    @Published private(set) var loginItem = SMAppService.mainApp.status
+    @Published private(set) var loginIssue: String?
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -19,6 +22,23 @@ final class BuilderPreferences: ObservableObject {
         menuBar = defaults.bool(forKey: "RunInMenuBar")
         autoStart = defaults.bool(forKey: "StartOnOpen")
     }
+
+    // macOS owns this setting. The user can also change it in System Settings.
+    var openAtLogin: Bool {
+        get { loginItem == .enabled || loginItem == .requiresApproval }
+        set {
+            loginIssue = nil
+            do {
+                if newValue { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
+                refreshLoginItem()
+            } catch {
+                refreshLoginItem()
+                if openAtLogin != newValue { loginIssue = "macOS could not change this setting. \(error.localizedDescription)" }
+            }
+        }
+    }
+
+    func refreshLoginItem() { loginItem = SMAppService.mainApp.status }
 }
 
 // Intercept the yellow button and Cmd-M before macOS creates a Dock thumbnail.
@@ -45,7 +65,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         installMenus()
-        window = MainWindow(contentRect: NSRect(x: 0, y: 0, width: 660, height: 496),
+        window = MainWindow(contentRect: NSRect(x: 0, y: 0, width: 660, height: 530),
                             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
                             backing: .buffered, defer: false)
         window.title = "SignTools Builder"
@@ -65,17 +85,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         window.delegate = self
         window.minimizeToMenuBar = { [weak self] in self?.hideInMenuBar() ?? false }
         window.contentView = NSHostingView(rootView: BuilderWindow(session: session, preferences: preferences))
-        window.contentMinSize = NSSize(width: 568, height: 434)
+        window.contentMinSize = NSSize(width: 568, height: 468)
         window.center()
         window.setFrameAutosaveName("BuilderWindow")
         preferences.$menuBar.removeDuplicates().sink { [weak self] enabled in
             self?.setMenuBar(enabled)
         }.store(in: &subscriptions)
-        session.$state.combineLatest(session.$queued).sink { [weak self] state, queued in
-            self?.updateStatus(state, queued: queued)
+        session.objectWillChange.receive(on: DispatchQueue.main).sink { [weak self] in
+            self?.updateStatus()
         }.store(in: &subscriptions)
-        window.makeKeyAndOrderFront(nil)
+        session.isWatched = { [weak self] in self?.windowIsInView ?? false }
+        session.alerts.open = { [weak self] in self?.showBuilderWindow(nil) }
+        // After a restart, go straight back to the menu bar.
+        if !(openedAtLogin && hideInMenuBar()) { window.makeKeyAndOrderFront(nil) }
         session.open(startAutomatically: preferences.autoStart)
+    }
+
+    private var openedAtLogin: Bool {
+        let event = NSAppleEventManager.shared().currentAppleEvent
+        return event?.eventID == AEEventID(kAEOpenApplication)
+            && event?.paramDescriptor(forKeyword: AEKeyword(keyAEPropData))?.enumCodeValue == OSType(keyAELaunchedAsLogInItem)
+    }
+
+    private var windowIsInView: Bool { NSApp.isActive && window.isVisible && !window.isMiniaturized }
+
+    func windowDidBecomeKey(_ notification: Notification) { session.markSeen() }
+
+    func applicationDidBecomeActive(_ notification: Notification) {
+        if window != nil, windowIsInView { session.markSeen() }
     }
 
     private func setMenuBar(_ enabled: Bool) {
@@ -85,7 +122,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             menu.delegate = self
             item.menu = menu
             statusItem = item
-            updateStatus(session.state, queued: session.queued)
+            updateStatus()
         } else if let item = statusItem {
             NSStatusBar.system.removeStatusItem(item)
             statusItem = nil
@@ -93,15 +130,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         }
     }
 
-    private func statusText(_ state: BuilderState, queued: Int) -> String {
-        state.title + (queued > 0 ? " · \(queued) queued" : "")
+    private var statusText: String {
+        var parts = [session.title]
+        if session.queued > 0 { parts.append("\(session.queued) queued") }
+        if session.unseenFailures > 0 {
+            parts.append(session.unseenFailures == 1 ? "1 job failed" : "\(session.unseenFailures) jobs failed")
+        }
+        return parts.joined(separator: " · ")
     }
 
-    private func updateStatus(_ state: BuilderState, queued: Int) {
+    private func updateStatus() {
         guard let button = statusItem?.button else { return }
-        let status = statusText(state, queued: queued)
+        let status = statusText
         let title = "SignTools Builder — " + status
-        button.image = state.menuBarImage
+        button.image = session.state.menuBarImage(attention: session.unseenFailures > 0 || session.addressMissing)
         button.toolTip = title
         button.setAccessibilityLabel(title)
         statusItem?.menu?.items.first?.title = status
@@ -109,8 +151,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
-        let status = statusText(session.state, queued: session.queued)
-        menu.addItem(withTitle: status, action: nil, keyEquivalent: "")
+        menu.addItem(withTitle: statusText, action: nil, keyEquivalent: "")
         if let connection = session.connection {
             menu.addItem(withTitle: connection.url, action: nil, keyEquivalent: "")
         }

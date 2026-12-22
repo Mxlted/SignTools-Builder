@@ -100,8 +100,9 @@ struct SigningStamp: View {
 }
 
 extension BuilderState {
-    // A template silhouette of the app icon. A glint identifies active signing.
-    var menuBarImage: NSImage {
+    // A template silhouette of the app icon. A glint identifies active signing, and an exclamation
+    // mark means something needs the user, even while the builder keeps running.
+    func menuBarImage(attention: Bool) -> NSImage {
         let image = NSImage(size: NSSize(width: 20, height: 18), flipped: true) { _ in
             NSColor.black.set()
             let stamp = NSBezierPath()
@@ -121,14 +122,14 @@ extension BuilderState {
             }
             NSBezierPath(roundedRect: NSRect(x: 3, y: 14.5, width: 14, height: 2),
                          xRadius: 0.7, yRadius: 0.7).fill()
-            if self == .signing {
+            if self == .signing && !attention {
                 let glint = NSBezierPath()
                 glint.move(to: NSPoint(x: 17, y: 0))
                 for (x, y) in [(18, 2), (20, 3), (18, 4), (17, 7), (16, 4), (14, 3), (16, 2)] {
                     glint.line(to: NSPoint(x: x, y: y))
                 }
                 glint.fill()
-            } else if self == .failed {
+            } else if attention || self == .failed {
                 NSBezierPath(roundedRect: NSRect(x: 17, y: 1, width: 2, height: 5), xRadius: 1, yRadius: 1).fill()
                 NSBezierPath(ovalIn: NSRect(x: 17, y: 7, width: 2, height: 2)).fill()
             }

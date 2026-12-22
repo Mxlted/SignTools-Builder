@@ -12,7 +12,7 @@ python3 scripts/test-bundle.py
 
 The build produces `SignTools Builder.app` in the repository root and a versioned disk image in `dist/`. Both the app and the worker include arm64 and x86_64 slices. The default build uses an ad hoc signature for local use.
 
-On a Mac with a logged-in desktop, run `./scripts/test-window.sh` to exercise menu bar and Dock behavior, reopening, and preference persistence. This test compiles the app with a test entry point, uses a temporary home directory, and keeps the worker stopped. The bundle test above starts the real worker on loopback with a fixture signer and checks authenticated requests, queue events, job completion, and shutdown.
+On a Mac with a logged-in desktop, run `./scripts/test-window.sh` to exercise menu bar and Dock behavior, reopening, preference persistence, and how the app responds to job failures and network changes. This test compiles the app with a test entry point, uses a temporary home directory, and replaces the worker with a script. The bundle test above starts the real worker on loopback with a fixture signer and checks authenticated requests, queue events, job completion, and shutdown.
 
 The application version and minimum system version live in `macos/Info.plist`. The artwork lives in `macos/Assets`. Edit `Builder.svg` for the app and disk image icons, and `Stamp.svg` and `Paper.svg` for the status illustration. When updating the signing scripts, change the SignTools-CI revision and archive SHA-256 together in `scripts/build-app.sh`.
 

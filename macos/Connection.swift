@@ -38,7 +38,7 @@ struct Connection: Codable, Equatable {
             try settings.validate()
             return settings
         } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
-            let settings = Self(address: firstLaunchAddress, port: 8090, key: try generateKey())
+            let settings = Self(address: lanAddress ?? "127.0.0.1", port: 8090, key: try generateKey())
             try settings.save()
             return settings
         }
@@ -75,10 +75,11 @@ struct Connection: Codable, Equatable {
         try JSONEncoder().encode(self).write(to: Self.file, options: .atomic)
     }
 
-    private static var firstLaunchAddress: String {
+    /// A private IPv4 address on the primary network, if there is one.
+    static var lanAddress: String? {
         guard let store = SCDynamicStoreCreate(nil, "SignTools Builder" as CFString, nil, nil),
               let ipv4 = SCDynamicStoreCopyValue(store, "State:/Network/Global/IPv4" as CFString) as? [String: Any],
-              let primary = ipv4["PrimaryInterface"] as? String else { return "127.0.0.1" }
+              let primary = ipv4["PrimaryInterface"] as? String else { return nil }
         let primaryIndex = if_nametoindex(primary)
         return localInterfaces.first { interface in
             guard interface.index == primaryIndex, interface.broadcast else { return false }
@@ -86,7 +87,7 @@ struct Connection: Codable, Equatable {
             guard octets.count == 4 else { return false }
             return octets[0] == 10 || (octets[0] == 192 && octets[1] == 168)
                 || (octets[0] == 172 && (16...31).contains(octets[1]))
-        }?.address ?? "127.0.0.1"
+        }?.address
     }
 
     struct LocalInterface {

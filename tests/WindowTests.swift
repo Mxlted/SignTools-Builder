@@ -34,11 +34,99 @@ struct WindowTests {
         app.delegate = delegate
         app.setActivationPolicy(.regular)
         Task { @MainActor in
+            await exerciseSession(defaults)
             await exercise(app, delegate, preferences, defaults)
             defaults.removePersistentDomain(forName: suite)
             exit(0)
         }
         app.run()
+    }
+
+    // Drive the session with a scripted worker and network.
+    private static func exerciseSession(_ defaults: UserDefaults) async {
+        let old = "192.0.2.10", new = "192.0.2.20"
+        var present: Set<String> = [old]
+        var events: [String] = []
+        try! Connection(address: old, port: 8090, key: "window-test-key").save()
+
+        let session = BuilderSession(defaults: defaults)
+        session.addressGrace = 20_000_000
+        session.localAddresses = { present }
+        session.lanAddress = { present.contains(new) ? new : nil }
+        session.makeProcess = { _ in
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/bin/sh")
+            process.arguments = ["-c", "read key; printf '%s\\n' \"$@\"; cat >/dev/null", "worker"] + events
+            return process
+        }
+        let ready = #"{"event":"ready","detail":"192.0.2.10:8090"}"#
+
+        // Setup is confirmed by the first request, and a failed job keeps its explanation.
+        events = [ready]
+        session.open(startAutomatically: true)
+        await waitFor { session.state == .listening }
+        check(session.contact == nil && session.title == "Waiting for SignTools")
+        session.toggle()
+        await waitFor { session.state == .stopped }
+        events = [ready, #"{"event":"contact","detail":"192.0.2.5"}"#, #"{"event":"jobStarted"}"#,
+                  #"{"event":"jobFailed","detail":"Certificate expired","log":"one\ntwo"}"#]
+        session.toggle()
+        await waitFor { session.unseenFailures == 1 }
+        check(session.contact?.host == "192.0.2.5" && session.title == "Ready to sign" && session.lastJobFailed)
+        check(session.activity.first?.detail == "Certificate expired" && session.activity.first?.log == "one\ntwo")
+        session.markSeen()
+        check(session.unseenFailures == 0 && session.lastJobFailed)
+        check(BuilderSession(defaults: defaults).contact == nil)  // Not until its connection is loaded.
+        let reopened = BuilderSession(defaults: defaults)
+        reopened.open(startAutomatically: false)
+        check(reopened.contact?.host == "192.0.2.5")
+
+        // A brief drop is ignored. A lost address is reported and clears itself.
+        present = []
+        session.networkChanged()
+        present = [old]
+        session.networkChanged()
+        try? await Task.sleep(nanoseconds: 60_000_000)
+        check(!session.addressMissing)
+        present = []
+        session.networkChanged()
+        await waitFor { session.addressMissing }
+        check(session.title == "Can’t be reached" && session.newAddress == nil && session.hasProcess)
+        present = [old]
+        session.networkChanged()
+        check(!session.addressMissing && session.title == "Ready to sign")
+
+        // Moving to the new address needs SignTools to be updated, so contact starts over.
+        present = [new]
+        session.networkChanged()
+        await waitFor { session.addressMissing }
+        events = [ready]
+        session.useNewAddress()
+        await waitFor { session.state == .listening && session.connection?.address == new }
+        check(session.contact == nil && !session.addressMissing && session.title == "Waiting for SignTools")
+        session.toggle()
+        await waitFor { session.state == .stopped }
+
+        // Opening at login can beat the network. The builder starts once its address appears.
+        present = []
+        events = [#"{"event":"error","detail":"listen tcp: bind: can't assign requested address"}"#]
+        session.makeProcess = { _ in
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/bin/sh")
+            process.arguments = ["-c", "read key; printf '%s\\n' \"$@\"; test \"$#\" = 1 && test \"${1#*error}\" != \"$1\" || cat >/dev/null", "worker"] + events
+            return process
+        }
+        session.toggle()
+        await waitFor { session.state == .failed && !session.hasProcess }
+        check(session.addressMissing && session.title == "Can’t be reached")
+        events = [ready]
+        present = [new]
+        session.networkChanged()
+        await waitFor { session.state == .listening }
+        check(!session.addressMissing)
+        session.toggle()
+        await waitFor { !session.hasProcess }
+        print("Setup confirmation, job failure and network address checks passed.")
     }
 
     private static func exercise(_ app: NSApplication, _ delegate: AppDelegate,

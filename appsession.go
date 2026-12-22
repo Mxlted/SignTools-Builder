@@ -14,6 +14,9 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
+
+	"github.com/labstack/echo/v4"
 )
 
 var appSession = flag.Bool("app-session", false, "Read the key from stdin and stop when the owning app closes stdin")
@@ -33,11 +36,37 @@ func readSessionKey(input io.Reader, cancel context.CancelFunc) (string, error) 
 	return strings.TrimSuffix(key, "\n"), nil
 }
 
-func sendEvent(event, detail string) {
+func sendEvent(event, detail string) { sendReport(event, detail, "") }
+
+func sendReport(event, detail, log string) {
 	_ = json.NewEncoder(os.Stdout).Encode(struct {
 		Event  string `json:"event"`
 		Detail string `json:"detail,omitempty"`
-	}{event, detail})
+		Log    string `json:"log,omitempty"`
+	}{event, detail, log})
+}
+
+// contactReporter tells the app which host reached the builder with the right key, at most once per
+// interval for the same host. SignTools connects when it starts and before every job.
+func contactReporter(interval time.Duration) echo.MiddlewareFunc {
+	var mu sync.Mutex
+	var lastHost string
+	var lastSent time.Time
+	return func(next echo.HandlerFunc) echo.HandlerFunc {
+		return func(c echo.Context) error {
+			host, _, err := net.SplitHostPort(c.Request().RemoteAddr)
+			if err != nil {
+				host = c.Request().RemoteAddr
+			}
+			mu.Lock()
+			if host != lastHost || time.Since(lastSent) >= interval {
+				lastHost, lastSent = host, time.Now()
+				sendEvent("contact", host)
+			}
+			mu.Unlock()
+			return next(c)
+		}
+	}
 }
 
 // Sample and publish under the same lock so concurrent triggers cannot send

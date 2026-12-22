@@ -23,6 +23,10 @@ set -eu
 test "$FIXTURE_VALUE" = received
 touch ../started
 while [ ! -f ../release ]; do sleep 0.05; done
+if [ -f ../fail ]; then
+    printf 'Traceback (most recent call last):\\n  File "sign.py"\\nException: Rejected %s\\n' "$FIXTURE_VALUE"
+    exit 1
+fi
 echo bundle-smoke-passed
 """)
     script.chmod(0o755)
@@ -75,13 +79,26 @@ echo bundle-smoke-passed
             else:
                 raise AssertionError("Fixture job did not complete: " + status)
 
+            (directory / "fail").touch()
+            request("/trigger", b"")
+            deadline = time.monotonic() + 10
+            while "Failed: " not in (status := request("/status")):
+                assert time.monotonic() < deadline, "Fixture job did not fail: " + status
+                time.sleep(0.05)
+
             worker.stdin.close()
             assert worker.wait(timeout=10) == 0
             events = [json.loads(line) for line in worker.stdout]
             kinds = [event["event"] for event in events]
-            assert [kind for kind in kinds if kind != "queue"] == ["jobStarted", "jobSucceeded"] * 3, events
+            assert [e["detail"] for e in events if e["event"] == "contact"] == ["127.0.0.1"], events
+            assert kinds[0] == "contact", events  # Requests without the key do not count.
+            assert [kind for kind in kinds if kind not in ("queue", "contact")] == \
+                ["jobStarted", "jobSucceeded"] * 3 + ["jobStarted", "jobFailed"], events
+            failure = next(event for event in events if event["event"] == "jobFailed")
+            assert failure["detail"] == "Rejected [hidden]", failure
+            assert "Traceback" in failure["log"] and "received" not in failure["log"], failure
             jobs = events[kinds.index("jobStarted"):]
-            assert [e["detail"] for e in jobs if e["event"] == "queue"] == ["1", "2", "1", "0"], events
+            assert [e["detail"] for e in jobs if e["event"] == "queue"] [:4] == ["1", "2", "1", "0"], events
             assert not list(directory.glob("ios-signer*")), "Job directory survived shutdown"
             host, port = address.rsplit(":", 1)
             with socket.socket() as probe:
